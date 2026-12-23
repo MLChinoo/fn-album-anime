@@ -89,6 +89,15 @@ export const time = (s: number) => new Date(s * 1000).toLocaleString('zh-CN', { 
 export const taken = (s: string) => s.slice(0, 16).replace(/^(\d+):(\d+):/, '$1-$2-')
 export const num = (n: number) => n.toLocaleString('zh-CN')
 
+/** 还要多久，如“约 27 分钟”；速度未知时为空 */
+export function eta(photos: number, secondsEach: number) {
+  const left = photos * secondsEach
+  if (!left) return ''
+  return left < 3600 ? `约 ${Math.max(1, Math.round(left / 60))} 分钟` : `约 ${(left / 3600).toFixed(1)} 小时`
+}
+export const range = (since: string | null, until: string | null) =>
+  since && until ? `${since} 至 ${until}` : since ? `${since} 及以后` : until ? `${until} 及以前` : ''
+
 export const phases: Record<string, string> = {
   disconnected: '未连接飞牛', syncing: '正在同步图库', references: '正在建立参考库', ranking: '正在重新比对',
   scanning: '正在识别', idle: '全部识别完成', paused: '已暂停', waiting: '等待运行时段', no_albums: '还没有选择角色相册',

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { NButton, NForm, NFormItem, NInput, NInputNumber, NPopconfirm, NProgress, NSlider, NSwitch, NTimePicker } from 'naive-ui'
-import { computed, onMounted, ref } from 'vue'
-import { api, type Settings, type Update } from '../api'
+import { NButton, NDatePicker, NForm, NFormItem, NInput, NInputNumber, NPopconfirm, NProgress, NSlider, NSwitch, NTimePicker } from 'naive-ui'
+import { computed, onMounted, ref, watch } from 'vue'
+import { api, type Preview, type Settings, type Update } from '../api'
 import NasForm from '../parts/NasForm.vue'
-import { refreshState, store, time, usePoll, useRun } from '../store'
+import { eta, num, refreshState, store, time, usePoll, useRun } from '../store'
 
 const { run, busy } = useRun()
 const s = ref<Settings | null>(null)
@@ -19,6 +19,25 @@ const save = () => run(async () => {
 }, '已保存')
 const percent = computed({ get: () => Math.round((s.value?.min_area ?? 0) * 1000) / 10, set: (v) => { s.value!.min_area = (v ?? 0) / 100 } })
 const setWindow = (i: 0 | 1, v: string | null) => { if (v && s.value?.window) s.value.window[i] = v }
+
+// ---- 扫描范围 ----
+const day = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const now = new Date()
+const presets: [string, string | null][] = [
+  ['全部', null], ['今年', `${now.getFullYear()}-01-01`], ['近一年', day(new Date(now.getFullYear() - 1, now.getMonth(), now.getDate()))],
+]
+const setRange = (since: string | null) => { s.value!.since = since; s.value!.until = null }
+const preview = ref<Preview | null>(null)
+const previewError = ref('')
+let asked = 0
+watch(() => s.value && [s.value.since, s.value.until, s.value.skip_camera].join(), async () => {
+  if (!s.value) return
+  const id = ++asked
+  // 只有日期和相机照片影响数量；其他项可能正改到一半，用已保存的值
+  const body = { ...JSON.parse(saved.value), since: s.value.since, until: s.value.until, skip_camera: s.value.skip_camera }
+  const [r, error] = await api<Preview>('POST', '/settings/preview', body).then((r) => [r, ''] as const, (e: Error) => [null, e.message] as const)
+  if (id === asked) [preview.value, previewError.value] = [r, error]
+})
 
 // ---- 飞牛 ----
 const relogin = ref(false)
@@ -74,6 +93,21 @@ const logout = () => run(async () => { await api('POST', '/logout', {}); await r
       <NFormItem label="小相册"><div class="field"><NInputNumber v-model:value="s.small_album" :min="0" :max="100" class="n"><template #suffix>张</template></NInputNumber><span class="muted small">少于这个数的相册，照片只逐张确认。</span></div></NFormItem>
       <NFormItem label="跳过相机照片"><div class="field"><NSwitch v-model:value="s.skip_camera" /><span class="muted small">HEIC 和相机 RAW 基本都是实拍。</span></div></NFormItem>
       <h2>扫描</h2>
+      <NFormItem label="照片日期范围">
+        <div class="field">
+          <div class="row dates">
+            <NDatePicker v-model:formatted-value="s.since" type="date" value-format="yyyy-MM-dd" clearable placeholder="最早" class="d" />
+            到
+            <NDatePicker v-model:formatted-value="s.until" type="date" value-format="yyyy-MM-dd" clearable placeholder="最新" class="d" />
+          </div>
+          <div class="row presets">
+            <NButton v-for="[name, since] in presets" :key="name" size="small" quaternary :type="s.since === since && !s.until ? 'primary' : 'default'" @click="setRange(since)">{{ name }}</NButton>
+          </div>
+          <span v-if="previewError" class="bad small">{{ previewError }}</span>
+          <span v-else-if="preview" class="small num">范围内有 {{ num(preview.unsorted) }} 张未归类照片，{{ preview.pending ? `${num(preview.pending)} 张还没识别` : '都已识别' }}<template v-if="eta(preview.pending, preview.seconds_per_photo)">，{{ eta(preview.pending, preview.seconds_per_photo) }}</template>。</span>
+          <span class="muted small">按飞牛里显示的日期，含首尾两天。只限制要归类的照片，参考图不受影响；范围外未审核的照片会隐藏，放宽后恢复。</span>
+        </div>
+      </NFormItem>
       <NFormItem label="检查新照片"><div class="field"><NInputNumber v-model:value="s.scan_hours" :min="1" :max="168" class="n"><template #prefix>每</template><template #suffix>小时</template></NInputNumber></div></NFormItem>
       <NFormItem label="只在指定时段识别">
         <div class="field"><div class="row">
@@ -133,6 +167,9 @@ const logout = () => run(async () => { await api('POST', '/logout', {}); await r
 .field { width: 100%; display: grid; gap: 4px; justify-items: start; }
 .n { width: 150px; }
 .t { width: 110px; }
+.dates { flex-wrap: nowrap; max-width: 100%; }
+.d { flex: 0 1 150px; min-width: 0; }
+.presets { gap: 4px; margin-left: -10px; }
 .notes { white-space: pre-wrap; overflow-wrap: anywhere; }
 .file { cursor: pointer; border: 1px solid var(--line); border-radius: 7px; padding: 5px 14px; }
 .file:hover, .file:focus-within { border-color: var(--accent); color: var(--accent); }

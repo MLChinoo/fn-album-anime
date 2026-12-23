@@ -23,6 +23,9 @@ pub struct Settings {
     pub threads: u32,
     /// 跳过 HEIC 和相机 RAW（基本都是实拍照片）
     pub skip_camera: bool,
+    /// 只处理这段日期内的未归类照片，如 "2025-01-01"，含首尾；参考图不受限制
+    pub since: Option<String>,
+    pub until: Option<String>,
     pub paused: bool,
     /// 下载更新用的代理，如 http://10.0.0.2:7890
     pub proxy: String,
@@ -34,7 +37,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             high: 0.12, maybe: 0.178, min_area: 0.05, references: 20, small_album: 7, scan_hours: 6,
-            window: None, threads: 2, skip_camera: true, paused: false, proxy: String::new(), mirror: String::new(),
+            window: None, threads: 2, skip_camera: true, since: None, until: None, paused: false, proxy: String::new(), mirror: String::new(),
         }
     }
 }
@@ -57,6 +60,10 @@ impl Settings {
         if let Some((a, b)) = &self.window {
             ensure!(is_time(a) && is_time(b) && a != b, "运行时段格式应为 23:00，且起止不同");
         }
+        ensure!([&self.since, &self.until].into_iter().flatten().all(|d| is_date(d)), "日期格式应为 2025-01-01");
+        if let (Some(a), Some(b)) = (&self.since, &self.until) {
+            ensure!(a <= b, "开始日期不能晚于结束日期");
+        }
         for (name, url) in [("代理", &self.proxy), ("镜像", &self.mirror)] {
             ensure!(url.is_empty() || ["http://", "https://", "socks5://"].iter().any(|p| url.starts_with(p)), "{name}地址无效");
         }
@@ -71,6 +78,12 @@ impl Settings {
             Some((a, b)) => a.as_str() <= now || now < b.as_str(),
         }
     }
+}
+
+fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+        && ("01"..="12").contains(&&s[5..7]) && ("01"..="31").contains(&&s[8..])
 }
 
 fn is_time(s: &str) -> bool {
@@ -95,6 +108,11 @@ mod tests {
         assert!(Settings { high: 0.2, ..Default::default() }.validate().is_err());
         assert!(Settings { high: f32::NAN, ..Default::default() }.validate().is_err());
         assert!(Settings { window: Some(("24:00".into(), "07:00".into())), ..Default::default() }.validate().is_err());
+        let range = |a: &str, b: &str| Settings { since: Some(a.into()), until: Some(b.into()), ..Default::default() }.validate().is_ok();
+        assert!(range("2025-01-01", "2025-01-01") && !range("2025-01-02", "2025-01-01"));
+        for bad in ["2025-13-01", "2025-00-10", "2025-01-32", "2025:01:01", "2025-1-1", "' OR 1=1--", "２０25-1", ""] {
+            assert!(!range(bad, "2030-01-01"), "{bad}");
+        }
         assert!(Settings { window: Some(("é:00".into(), "07:00".into())), ..Default::default() }.validate().is_err());
     }
 }

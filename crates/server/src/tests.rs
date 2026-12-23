@@ -34,6 +34,8 @@ struct FakeNas {
     /// 照片 id → 图片内容（交给假识别程序解读）
     photos: BTreeMap<i64, String>,
     kinds: HashMap<i64, &'static str>,
+    /// 照片日期，默认 2026:01:01
+    days: HashMap<i64, &'static str>,
     writes: Vec<(i64, Vec<i64>)>,
     /// 报告成功但实际没写
     lie: bool,
@@ -47,7 +49,7 @@ type Q = Query<HashMap<String, String>>;
 
 fn photo(n: &FakeNas, id: i64) -> Value {
     json!({"id": id, "photoUUID": format!("u{id}"), "category": "photo", "fileType": n.kinds.get(&id).unwrap_or(&"jpeg"),
-        "fileName": format!("{id}.jpg"), "dateTime": format!("2026:01:01 00:{:02}:{:02}", id / 60, id % 60),
+        "fileName": format!("{id}.jpg"), "dateTime": format!("{} 00:{:02}:{:02}", n.days.get(&id).unwrap_or(&"2026:01:01"), id / 60, id % 60),
         "additional": {"thumbnail": {"mUrl": format!("/img/{id}"), "sUrl": format!("/img/{id}")}}})
 }
 
@@ -116,7 +118,7 @@ async fn listen(app: Router) -> String {
 /// 图片内容如 `1:0.05 2:0.15`：画了角色 1 和 2，数字越大越不像本人。
 /// 特殊内容：`real` 实拍，`bad` 坏图，`crash` 让识别程序崩溃。
 #[derive(Clone, Default)]
-struct FakeAnalyzer(Arc<Mutex<Vec<String>>>);
+struct FakeAnalyzer(Arc<Mutex<Vec<String>>>, Arc<Mutex<Option<(Arc<App>, Settings)>>>);
 
 /// 与角色 n 的标准形象距离恰为 d 的单位向量
 fn feature(n: usize, d: f32) -> Vec<f32> {
@@ -140,6 +142,10 @@ impl Analyzer for FakeAnalyzer {
         Box::pin(async move {
             let text = String::from_utf8(image.to_vec()).unwrap();
             self.0.lock().unwrap().push(text.clone());
+            let change = self.1.lock().unwrap().take();
+            if let Some((app, s)) = change {
+                app.db.tx(move |c| s.save(c)).await.unwrap();
+            }
             match text.as_str() {
                 "bad" => Ok(Reply::BadImage("坏图".into())),
                 "crash" => Err(WorkerError::Crashed(anyhow::anyhow!("崩溃"))),
@@ -439,6 +445,61 @@ async fn pause_window_and_settings() {
     assert!(!w.app.force.load(Relaxed));
 }
 
+async fn date_range_limits_unsorted_photos_only() {
+    let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.05"), (3, "1:0.05"), (4, "1:0.05 2:0.06"), (5, "2:0.05")]).await;
+    {
+        let mut n = w.nas.lock().unwrap();
+        n.days.extend([(1, "2024:12:31"), (2, "2025:01:01"), (3, "2025:12:31"), (4, "2024:06:01"), (5, "2026:01:01")]);
+        n.days.extend((100..108).map(|i| (i, "2019:01:01"))); // 角色 1 的参考图都很旧
+    }
+    let set = async |w: &World, since: Option<&str>, until: Option<&str>| {
+        let s = Settings { since: since.map(Into::into), until: until.map(Into::into), ..Default::default() };
+        w.app.db.tx(move |c| { s.save(c)?; crate::suggest::derive_all(c, &s) }).await.unwrap();
+    };
+    let count = async |w: &World| w.app.db.call(|c| crate::suggest::count_unsorted(c, &Settings::load(c)?)).await.unwrap();
+    set(&w, Some("2025-01-01"), Some("2025-12-31")).await;
+    w.sync().await;
+    assert_eq!(w.tiers().await, "2=high 3=high", "含首尾两天，参考图不受限制");
+    assert_eq!(count(&w).await, (2, 0));
+
+    // 放宽后只识别新增的部分
+    let before = w.analyzed.0.lock().unwrap().len();
+    set(&w, None, Some("2025-12-31")).await;
+    assert_eq!(count(&w).await, (4, 2));
+    w.scan().await;
+    assert_eq!(w.tiers().await, "1=high 2=high 3=high 4=high");
+    assert_eq!(w.analyzed.0.lock().unwrap().len(), before + 2);
+
+    // 收窄后隐藏未审核的，已确认的照常写入；隐藏的照片不能被旧页面确认
+    w.group(1, &[1, 4], &[]).await;
+    set(&w, Some("2025-06-01"), None).await;
+    assert_eq!(w.tiers().await, "3=high");
+    w.group(1, &[2], &[]).await;
+    assert_eq!(w.photo(2, &[1]).await, None);
+    w.write_all().await;
+    assert_eq!(w.written(), [(1, vec![1, 4])]);
+    w.sync().await;
+    assert_eq!(w.tiers().await, "3=high 5=high");
+
+    // 再放宽，之前的结果直接恢复，不重新识别
+    let before = w.analyzed.0.lock().unwrap().len();
+    set(&w, None, None).await;
+    w.scan().await;
+    assert_eq!((w.tiers().await, w.proposals().await), ("2=high 3=high 4=high 5=high".into(), "2>1 3>1 4>2 5>2".into()));
+    assert_eq!(w.analyzed.0.lock().unwrap().len(), before);
+}
+
+async fn settings_changed_while_analyzing_take_effect() {
+    let mut w = World::new(&[(1, "1:0.05")]).await;
+    w.scan().await;
+    assert_eq!(w.tiers().await, "1=high");
+    w.sql("UPDATE photos SET scan='pending', tier=NULL WHERE id=1").await;
+    // 识别开始之后、归档之前，用户把这张排除在范围外
+    *w.analyzed.1.lock().unwrap() = Some((w.app.clone(), Settings { since: Some("2027-01-01".into()), ..Default::default() }));
+    w.scan().await;
+    assert_eq!(w.tiers().await, "");
+}
+
 async fn confirmed_photos_become_references() {
     let mut w = World::new(&[(1, "3:0.05"), (2, "3:0.17")]).await;
     w.scan().await;
@@ -475,7 +536,7 @@ async fn full_size_library() {
         }
         for id in 1..=25_000i64 {
             let scan = if id <= 21_000 { "done" } else { "pending" };
-            c.execute("INSERT INTO photos (id,uuid,name,kind,taken,m_url,s_url,scan,anime,people) VALUES (?1,'u','n','jpeg',?1,'m','s',?2,0.9,1)", (id, scan))?;
+            c.execute("INSERT INTO photos (id,uuid,name,kind,taken,m_url,s_url,scan,anime,people) VALUES (?1,'u','n','jpeg',?3,'m','s',?2,0.9,1)", (id, scan, format!("{}:01:01 00:00:00", 2017 + id % 10)))?;
             if id <= 11_000 {
                 c.execute("INSERT INTO members VALUES (?,?)", (id % 113 + 1, id))?;
             }
@@ -486,15 +547,17 @@ async fn full_size_library() {
         }
         Ok(())
     }).await.unwrap();
-    let s = Settings::default();
+    let s = Settings { since: Some("2025-01-01".into()), ..Default::default() };
+    app.db.tx(move |c| s.save(c)).await.unwrap();
     macro_rules! time {
         ($what:literal, $e:expr) => {{ let t = std::time::Instant::now(); let r = $e; println!("{}：{:?}", $what, t.elapsed()); r }};
     }
-    let refs = time!("载入参考库", app.db.call(|c| crate::suggest::References::load(c, &Settings::default())).await.unwrap());
-    time!("全部重排", crate::suggest::rank_all(&app.db, Arc::new(refs), &s).await.unwrap());
-    time!("重新推导", app.db.tx(|c| crate::suggest::derive_all(c, &Settings::default())).await.unwrap());
-    time!("取下一张参考图", app.db.call(|c| crate::suggest::reference_work(c, &Settings::default())).await.unwrap());
-    time!("取下一张待识别", app.db.call(|c| crate::suggest::next_unsorted(c, &Settings::default())).await.unwrap()).unwrap();
+    let refs = time!("载入参考库", app.db.call(|c| crate::suggest::References::load(c, &Settings::load(c)?)).await.unwrap());
+    time!("全部重排", crate::suggest::rank_all(&app.db, Arc::new(refs)).await.unwrap());
+    time!("重新推导", app.db.tx(|c| crate::suggest::derive_all(c, &Settings::load(c)?)).await.unwrap());
+    time!("取下一张参考图", app.db.call(|c| crate::suggest::reference_work(c, &Settings::load(c)?)).await.unwrap());
+    time!("取下一张待识别", app.db.call(|c| crate::suggest::next_unsorted(c, &Settings::load(c)?)).await.unwrap()).unwrap();
+    time!("统计未归类", app.db.call(|c| crate::suggest::count_unsorted(c, &Settings::load(c)?)).await.unwrap());
     let summary = time!("审核概况", app.db.call(|c| crate::review::summary(c)).await.unwrap());
     time!("逐张列表", app.db.call(|c| crate::review::list(c, "maybe", 0, 60)).await.unwrap());
     println!("高把握 {}，待确认 {}，未知 {}", summary["high"], summary["maybe"], summary["unknown"]);
@@ -534,6 +597,14 @@ async fn api_requires_login_and_same_origin() {
     assert_eq!(call("GET", "/photos/12345/m", &cookie, Value::Null).await.0, 404);
     assert_eq!(call("PUT", "/settings", &cookie, json!({"high": 0.5})).await.0, 400);
     assert_eq!(call("PUT", "/settings", &cookie, json!({"high": 0.1})).await.0, 200);
+    assert_eq!(call("POST", "/settings/preview", "", json!({})).await.0, 401);
+    for (since, want) in [("2026-01-01", 1), ("2026-01-02", 0)] {
+        let (code, _, body) = call("POST", "/settings/preview", &cookie, json!({"since": since})).await;
+        assert_eq!((code, serde_json::from_slice::<Value>(&body).unwrap()["pending"].clone()), (200, json!(want)));
+    }
+    assert_eq!(call("POST", "/settings/preview", &cookie, json!({"since": "' OR 1"})).await.0, 400);
+    let saved: Value = serde_json::from_slice(&call("GET", "/settings", &cookie, Value::Null).await.2).unwrap();
+    assert_eq!(saved["since"], Value::Null, "预览不应保存");
 
     // 别的网页冒用登录状态
     let r = http.post(format!("{url}/api/tasks/scan")).header("cookie", &cookie).header("origin", "http://127.0.0.1:1").send().await.unwrap();

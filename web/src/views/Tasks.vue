@@ -3,7 +3,7 @@ import { NButton, NPopconfirm, NProgress, NTabPane, NTabs } from 'naive-ui'
 import { computed, ref } from 'vue'
 import { api, type Event, type Write } from '../api'
 import Thumb from '../parts/Thumb.vue'
-import { num, phaseText, refreshTasks, store, time, usePoll, useRun } from '../store'
+import { eta, num, phaseText, range, refreshTasks, store, time, usePoll, useRun } from '../store'
 
 const t = computed(() => store.tasks)
 const { run, busy } = useRun()
@@ -14,23 +14,10 @@ const poll = usePoll(async () => {
   const [, w, e] = await Promise.all([refreshTasks(), api<Write[]>('GET', `/writes?limit=${limit.value}`), api<Event[]>('GET', `/events?limit=${limit.value}`)])
   writes.value = w
   events.value = e
-  measure()
 }, 4)
 const act = (path: string, body: unknown, done?: string) => run(async () => { await api('POST', path, body); await poll() }, done)
 
-// 用打开页面以来的实际速度估算剩余时间
-let start: { at: number; pending: number } | null = null
-const eta = ref('')
-function measure() {
-  if (t.value?.phase !== 'scanning') { start = null; eta.value = ''; return }
-  start ??= { at: Date.now(), pending: t.value.pending }
-  const done = start.pending - t.value.pending
-  const seconds = (Date.now() - start.at) / 1000
-  if (done < 0) { start = null; return }
-  if (done < 10 || seconds < 30) return
-  const left = (t.value.pending * seconds) / done
-  eta.value = left < 3600 ? `约还需 ${Math.max(1, Math.round(left / 60))} 分钟` : `约还需 ${(left / 3600).toFixed(1)} 小时`
-}
+const left = computed(() => (t.value?.phase === 'scanning' ? eta(t.value.pending, t.value.seconds_per_photo) : ''))
 const done = computed(() => (t.value ? t.value.unsorted - t.value.pending : 0))
 const percent = computed(() => (t.value?.unsorted ? Math.floor((done.value / t.value.unsorted) * 100) : 0))
 const states = { queued: '等待写入', writing: '正在写入', done: '已加入', failed: '失败' }
@@ -46,7 +33,7 @@ const states = { queued: '等待写入', writing: '正在写入', done: '已加�
       </div>
       <NProgress type="line" :percentage="percent" color="var(--accent)" :height="8" :processing="t.phase === 'scanning'" />
       <p class="muted num">
-        未归类照片 {{ num(t.unsorted) }} 张，已识别 {{ num(done) }} 张<template v-if="eta">，{{ eta }}</template>。<template v-if="t.references_pending">参考库还差 {{ num(t.references_pending) }} 张。</template>
+        <template v-if="t.since || t.until">{{ range(t.since, t.until) }}的</template>未归类照片 {{ num(t.unsorted) }} 张，已识别 {{ num(done) }} 张<template v-if="left">，还需{{ left }}</template>。<template v-if="t.references_pending">参考库还差 {{ num(t.references_pending) }} 张。</template>
         <template v-if="t.last_sync">上次同步：{{ time(t.last_sync) }}。</template>
       </p>
       <p v-if="t.error && store.state?.nas?.state === 'ok'" class="bad">{{ t.error }}（会自动重试）</p>

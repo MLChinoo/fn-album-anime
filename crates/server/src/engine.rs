@@ -97,7 +97,7 @@ impl Scanner {
         ))).await?;
 
         if app.sync_now.load(Relaxed) || db::now() >= last_sync + i64::from(s.scan_hours) * 3600 {
-            self.sync(&nas, &s).await?;
+            self.sync(&nas).await?;
             app.sync_now.store(false, Relaxed);
             return Ok(Next::Again);
         }
@@ -137,10 +137,12 @@ impl Scanner {
         let settings = s.clone();
         if let Some(photo) = app.db.call(move |c| suggest::next_unsorted(c, &settings)).await? {
             app.phase("scanning");
+            let start = Instant::now();
             if self.analyze(&nas, photo, &s).await? {
+                app.timed(start.elapsed());
                 let refs = self.references(&s).await?;
                 suggest::rank_photos(&app.db, refs, vec![photo]).await?;
-                app.db.tx(move |c| suggest::derive(c, photo, &s)).await?;
+                app.db.tx(move |c| suggest::derive(c, photo, &Settings::load(c)?)).await?;
             }
             return Ok(Next::Again);
         }
@@ -149,14 +151,13 @@ impl Scanner {
         Ok(Next::Idle)
     }
 
-    async fn sync(&mut self, nas: &Photos, s: &Settings) -> Result<()> {
+    async fn sync(&mut self, nas: &Photos) -> Result<()> {
         let app = &self.app;
         app.phase("syncing");
         let _busy = app.nas_busy.lock().await;
         let snapshot = sync::fetch(nas).await.map_err(|e| nas_error(app, e))?;
         let changes = sync::store(&app.db, snapshot).await?;
-        let s = s.clone();
-        app.db.tx(move |c| suggest::derive_all(c, &s)).await?;
+        app.db.tx(|c| suggest::derive_all(c, &Settings::load(c)?)).await?;
         app.refs_dirty.store(true, Relaxed);
         if changes != Default::default() {
             app.event("info", format!("同步完成：新增 {} 张，移除 {} 张", changes.added, changes.removed)).await;
@@ -175,7 +176,7 @@ impl Scanner {
         let refs = Arc::new(refs);
         if old.as_ref() != Some(&refs.key) {
             self.app.phase("ranking");
-            suggest::rank_all(db, refs.clone(), s).await?;
+            suggest::rank_all(db, refs.clone()).await?;
         }
         self.refs = Some(refs.clone());
         Ok(refs)

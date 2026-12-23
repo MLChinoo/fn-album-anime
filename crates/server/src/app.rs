@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64};
+use std::time::Duration;
 
 use anyhow::Result;
 use bundle::Manifest;
@@ -51,6 +52,8 @@ pub struct Status {
     /// disconnected / syncing / no_albums / paused / waiting / references / ranking / scanning / idle
     pub phase: &'static str,
     pub error: Option<String>,
+    /// 最近识别一张照片平均要多少秒，0 表示还不知道
+    pub seconds_per_photo: f32,
 }
 
 impl App {
@@ -85,6 +88,12 @@ impl App {
 
     pub fn phase(&self, phase: &'static str) {
         self.status.lock().unwrap().phase = phase;
+    }
+
+    /// 记下识别一张照片的用时，取滑动平均
+    pub fn timed(&self, t: Duration) {
+        let mean = &mut self.status.lock().unwrap().seconds_per_photo;
+        *mean = if *mean == 0.0 { t.as_secs_f32() } else { *mean * 0.95 + t.as_secs_f32() * 0.05 };
     }
 
     /// 记录到容器日志和网页的“记录”里。

@@ -70,6 +70,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/writes/resume", post(resume_writes))
         .route("/events", get(events))
         .route("/settings", get(settings).put(save_settings))
+        .route("/settings/preview", post(preview_settings))
         .route("/update", get(async |State(app): Shared| Json(update::report(&app))))
         .route("/update/check", post(update_check))
         .route("/update/install", post(update_install))
@@ -409,12 +410,14 @@ async fn tasks(State(app): Shared) -> Reply {
     let mut out = app.db.call(|c| {
         let s = Settings::load(c)?;
         let one = |sql: String| c.query_row(&sql, [], |r| r.get::<_, i64>(0));
-        let (kind, unsorted) = (suggest::kind_filter(&s), suggest::UNSORTED);
+        let (unsorted, pending) = suggest::count_unsorted(c, &s)?;
         Ok(json!({
             "paused": s.paused,
             "last_sync": db::get::<i64>(c, "last_sync")?,
-            "unsorted": one(format!("SELECT count(*) FROM photos p WHERE {kind} AND {unsorted}"))?,
-            "pending": one(format!("SELECT count(*) FROM photos p WHERE p.scan='pending' AND {kind} AND {unsorted}"))?,
+            "unsorted": unsorted,
+            "pending": pending,
+            "since": s.since,
+            "until": s.until,
             "references_pending": suggest::reference_work(c, &s)?.len(),
             "failed": one("SELECT count(*) FROM photos WHERE scan='failed' AND gone=0".into())?,
             "writes_queued": one("SELECT count(*) FROM writes WHERE state IN ('queued','writing')".into())?,
@@ -424,6 +427,7 @@ async fn tasks(State(app): Shared) -> Reply {
     }).await?;
     out["phase"] = status.phase.into();
     out["error"] = status.error.into();
+    out["seconds_per_photo"] = status.seconds_per_photo.into();
     Ok(Json(out))
 }
 
@@ -475,6 +479,14 @@ async fn events(State(app): Shared, Query(p): Query<Page>) -> Reply {
 
 async fn settings(State(app): Shared) -> Reply {
     Ok(Json(json!(app.db.call(|c| Settings::load(c)).await?)))
+}
+
+/// 如果改成这样的设置，有多少照片要处理。不保存。
+async fn preview_settings(State(app): Shared, Json(s): Json<Settings>) -> Reply {
+    s.validate().map_err(bad)?;
+    let speed = app.status.lock().unwrap().seconds_per_photo;
+    let (unsorted, pending) = app.db.call(move |c| suggest::count_unsorted(c, &s)).await?;
+    Ok(Json(json!({"unsorted": unsorted, "pending": pending, "seconds_per_photo": speed})))
 }
 
 async fn save_settings(State(app): Shared, Json(s): Json<Settings>) -> Reply {

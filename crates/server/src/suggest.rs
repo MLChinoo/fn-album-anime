@@ -24,8 +24,20 @@ const SHUFFLE: &str = "(p.id * 2654435761) % 4294967296";
 pub const UNSORTED: &str = "p.gone=0 AND NOT EXISTS (SELECT 1 FROM members m WHERE m.photo_id=p.id
     AND NOT EXISTS (SELECT 1 FROM writes w WHERE w.photo_id=p.id AND w.album_id=m.album_id))";
 
-pub fn kind_filter(s: &Settings) -> String {
+fn kind_filter(s: &Settings) -> String {
     if s.skip_camera { format!("p.kind NOT IN ({CAMERA_KINDS})") } else { "1".into() }
+}
+
+/// 照片日期在用户设定的范围内。日期保存前已校验格式。
+fn in_range(s: &Settings) -> String {
+    let limit = |op: &str, day: &Option<String>| day.as_ref().map_or(String::new(), |d| format!(" AND substr(p.taken,1,10){op}'{}'", d.replace('-', ":")));
+    format!("1{}{}", limit(">=", &s.since), limit("<=", &s.until))
+}
+
+/// 范围内的未归类照片：总数、其中还没识别的
+pub fn count_unsorted(c: &Connection, s: &Settings) -> Result<(i64, i64)> {
+    Ok(c.query_row(&format!("SELECT count(*), ifnull(sum(p.scan='pending'),0) FROM photos p WHERE {} AND {} AND {UNSORTED}", kind_filter(s), in_range(s)),
+        [], |r| Ok((r.get(0)?, r.get(1)?)))?)
 }
 
 fn ids(c: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<Vec<i64>> {
@@ -52,8 +64,8 @@ pub fn reference_work(c: &Connection, s: &Settings) -> Result<Vec<i64>> {
 }
 
 pub fn next_unsorted(c: &Connection, s: &Settings) -> Result<Option<i64>> {
-    Ok(ids(c, &format!("SELECT p.id FROM photos p WHERE p.scan='pending' AND {} AND {UNSORTED}
-        ORDER BY p.attempts, p.taken DESC LIMIT 1", kind_filter(s)), [])?.pop())
+    Ok(ids(c, &format!("SELECT p.id FROM photos p WHERE p.scan='pending' AND {} AND {} AND {UNSORTED}
+        ORDER BY p.attempts, p.taken DESC LIMIT 1", kind_filter(s), in_range(s)), [])?.pop())
 }
 
 pub fn store_analysis(c: &Connection, photo: i64, a: &Analysis, s: &Settings) -> Result<()> {
@@ -147,14 +159,14 @@ pub async fn rank_photos(db: &Db, refs: std::sync::Arc<References>, photos: Vec<
 }
 
 /// 参考库变化后，重排所有未归类照片。
-pub async fn rank_all(db: &Db, refs: std::sync::Arc<References>, s: &Settings) -> Result<()> {
+pub async fn rank_all(db: &Db, refs: std::sync::Arc<References>) -> Result<()> {
     let todo = db.call(|c| ids(c, &format!("SELECT p.id FROM photos p WHERE p.scan='done' AND p.anime>=0.5 AND {UNSORTED}"), [])).await?;
     for chunk in todo.chunks(200) {
         rank_photos(db, refs.clone(), chunk.to_vec()).await?;
     }
-    let (s, key) = (s.clone(), refs.key.clone());
+    let key = refs.key.clone();
     db.tx(move |c| {
-        derive_all(c, &s)?;
+        derive_all(c, &Settings::load(c)?)?; // 计算期间用户可能改了设置
         db::set(c, "refs_key", &key)
     }).await
 }
@@ -163,7 +175,7 @@ pub fn derive_all(c: &Connection, s: &Settings) -> Result<()> {
     c.execute("UPDATE photos SET people=(SELECT count(*) FROM people WHERE photo_id=photos.id AND area>=?1) WHERE scan='done'", [s.min_area])?;
     c.execute("DELETE FROM proposals", [])?;
     c.execute("UPDATE photos SET tier=NULL WHERE tier IS NOT NULL", [])?;
-    for id in ids(c, &format!("SELECT p.id FROM photos p WHERE p.scan='done' AND p.anime>=0.5 AND p.verdict IS NULL AND {UNSORTED}"), [])? {
+    for id in ids(c, &format!("SELECT p.id FROM photos p WHERE p.scan='done' AND p.anime>=0.5 AND p.verdict IS NULL AND {} AND {UNSORTED}", in_range(s)), [])? {
         derive(c, id, s)?;
     }
     Ok(())
@@ -173,7 +185,7 @@ pub fn derive_all(c: &Connection, s: &Settings) -> Result<()> {
 pub fn derive(c: &Connection, photo: i64, s: &Settings) -> Result<()> {
     c.prepare_cached("DELETE FROM proposals WHERE photo_id=?")?.execute([photo])?;
     let eligible: bool = c.prepare_cached(&format!("SELECT EXISTS (SELECT 1 FROM photos p WHERE p.id=? AND p.scan='done'
-        AND p.anime>=0.5 AND p.people>0 AND p.verdict IS NULL AND {UNSORTED})"))?.query_row([photo], |r| r.get(0))?;
+        AND p.anime>=0.5 AND p.people>0 AND p.verdict IS NULL AND {} AND {UNSORTED})", in_range(s)))?.query_row([photo], |r| r.get(0))?;
     let mut tier = None;
     if eligible {
         let decided: HashMap<i64, bool> = c.prepare_cached("SELECT album_id, accepted FROM decisions WHERE photo_id=?")?
