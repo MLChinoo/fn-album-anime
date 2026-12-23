@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { NButton, NSelect, NSpin } from 'naive-ui'
+import { NButton, NModal, NSelect, NSpin, useMessage } from 'naive-ui'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { api, image, type Album, type Candidate, type Photo } from '../api'
 import { offerUndo, phaseText, refreshSummary, store, taken, typing, useRun } from '../store'
 import Thumb from './Thumb.vue'
 
-const props = defineProps<{ tier: 'maybe' | 'unknown' }>()
+const props = defineProps<{ tier: 'maybe' | 'unknown' | 'ignored' }>()
+const ignored = props.tier === 'ignored'
 const PAGE = 60
 const items = ref<Photo[]>([])
 const more = ref(true)
@@ -31,7 +32,7 @@ onMounted(() => { void fetchMore(); void load2(async () => { albums.value = awai
 const { run: load2 } = useRun()
 
 // ---- 图片墙：未识别的照片多，先成批挑出不用管的 ----
-const wall = ref(props.tier === 'unknown')
+const wall = ref(props.tier !== 'maybe')
 const picked = ref(new Set<number>())
 const pick = (id: number) => { if (!picked.value.delete(id)) picked.value.add(id) }
 const allPicked = computed(() => !!items.value.length && items.value.every((p) => picked.value.has(p.id)))
@@ -86,9 +87,9 @@ function remove(ids: Set<number>) {
     index.value = Math.min(at, items.value.length - 1)
   }
 }
-async function finish(ids: number[], batch: number, text: string, seconds: number) {
+async function finish(ids: number[], undo: Parameters<typeof offerUndo>[0], text: string, seconds: number) {
   ;(document.activeElement as HTMLElement | null)?.blur() // 否则回车会再次触发刚才的按钮
-  offerUndo(batch, text, seconds, remove(new Set(ids)))
+  offerUndo(undo, text, seconds, remove(new Set(ids)))
   await refreshSummary()
   if (!items.value.length) await fetchMore()
 }
@@ -105,16 +106,42 @@ const mark = (ids: number[], verdict: 'ignored' | 'unknown') => run(async () => 
   await finish(ids, r.batch, `${ids.length} 张已标记为${verdict === 'ignored' ? '忽略' : '其他角色'}`, 30)
 })
 
+// ---- 已忽略的放回审核 ----
+const message = useMessage()
+const putBack = (ids: number[]) => run(async () => {
+  if (!ids.length) return
+  const { shown } = await api<{ shown: number }>('POST', '/review/unignore', { ids })
+  remove(new Set(ids))
+  const hidden = ids.length - shown
+  message.success(`${ids.length} 张已放回审核${hidden ? `，其中 ${hidden} 张不符合现在的扫描设置，暂时不会显示` : ''}`)
+  await refreshSummary()
+  if (!items.value.length) await fetchMore()
+})
+
+// ---- 删除：确认后移到飞牛相册自带的回收站 ----
+const asking = ref(false)
+const target = shallowRef<Photo>() // 关闭动画期间仍要显示，所以不随 asking 清空
+function ask() { target.value = photo.value; asking.value = true }
+const recycle = () => run(async () => {
+  const p = target.value
+  if (!p || !asking.value) return
+  await api('POST', `/review/photos/${p.id}/recycle`)
+  asking.value = false
+  await finish([p.id], () => api('POST', `/review/photos/${p.id}/restore`), `${p.name} 已移到飞牛回收站`, 30)
+})
+
 function key(e: KeyboardEvent) {
-  if (typing(e) || wall.value || !photo.value) return
+  if (typing(e) || wall.value || !photo.value || asking.value) return
   const button = e.target instanceof HTMLElement ? e.target.closest('button') : null
   const k = e.key.toLowerCase()
-  if (k === 'enter') {
+  if (k === 'delete') ask()
+  else if (k === 'arrowright') go(1)
+  else if (k === 'arrowleft') go(-1)
+  else if (ignored) return
+  else if (k === 'enter') {
     if (button && !button.hasAttribute('data-pick')) return // 让当前按钮自己响应
     void confirm()
-  } else if (k === 'arrowright') go(1)
-  else if (k === 'arrowleft') go(-1)
-  else if (k === 'i') void mark([photo.value.id], 'ignored')
+  } else if (k === 'i') void mark([photo.value.id], 'ignored')
   else if (k === 'u') void mark([photo.value.id], 'unknown')
   else if (/^[1-9]$/.test(k)) {
     const c = people.value.flatMap((p) => p.candidates).find((c) => c.key === Number(k))
@@ -131,8 +158,8 @@ onUnmounted(() => { removeEventListener('keydown', key); seen.disconnect() })
   <div v-if="!items.length" class="empty">
     <NSpin v-if="loading" />
     <template v-else>
-      <h2>{{ tier === 'maybe' ? '没有待确认的照片' : '没有未识别的照片' }}</h2>
-      <p class="muted">{{ phaseText(store.tasks) }}。</p>
+      <h2>{{ { maybe: '没有待确认的照片', unknown: '没有未识别的照片', ignored: '没有忽略的照片' }[tier] }}</h2>
+      <p class="muted">{{ ignored ? '审核时点了“忽略”的照片会放在这里' : phaseText(store.tasks) }}。</p>
     </template>
   </div>
 
@@ -140,8 +167,11 @@ onUnmounted(() => { removeEventListener('keydown', key); seen.disconnect() })
     <div class="bar">
       <NButton size="small" @click="pickAll">{{ allPicked ? '取消全选' : `选中已显示的 ${items.length} 张` }}</NButton>
       <span class="grow muted small">{{ picked.size ? `已选 ${picked.size} 张` : '点一下选中，点右下角逐张处理' }}</span>
-      <NButton :disabled="!picked.size" :loading="busy" @click="mark([...picked], 'unknown')">是其他角色</NButton>
-      <NButton type="primary" :disabled="!picked.size" :loading="busy" @click="mark([...picked], 'ignored')">忽略</NButton>
+      <NButton v-if="ignored" type="primary" :disabled="!picked.size" :loading="busy" @click="putBack([...picked])">放回审核</NButton>
+      <template v-else>
+        <NButton :disabled="!picked.size" :loading="busy" @click="mark([...picked], 'unknown')">是其他角色</NButton>
+        <NButton type="primary" :disabled="!picked.size" :loading="busy" @click="mark([...picked], 'ignored')">忽略</NButton>
+      </template>
     </div>
     <ul class="wall">
       <li v-for="(p, i) in items" :key="p.id" :class="{ on: picked.has(p.id) }">
@@ -169,13 +199,19 @@ onUnmounted(() => { removeEventListener('keydown', key); seen.disconnect() })
     </figure>
     <div class="side">
       <div class="row head">
-        <NButton v-if="tier === 'unknown'" size="small" @click="wall = true">返回图片墙</NButton>
+        <NButton v-if="tier !== 'maybe'" size="small" @click="wall = true">返回图片墙</NButton>
         <div class="grow info"><div class="file">{{ photo.name }}</div><div class="muted small num">{{ taken(photo.taken) }}</div></div>
         <NButton size="small" :disabled="index === 0" aria-label="上一张" @click="go(-1)">‹</NButton>
         <NButton size="small" :disabled="index >= items.length - 1" aria-label="下一张" @click="go(1)">›</NButton>
       </div>
       <p v-if="photo.moved_from" class="moved small">从「{{ photo.moved_from }}」移来，请选择正确的角色</p>
       <p v-if="photo.accepted.length" class="small">已确认：{{ photo.accepted.join('、') }}</p>
+      <template v-if="ignored">
+        <NButton type="primary" size="large" block :loading="busy" @click="putBack([photo.id])">放回审核</NButton>
+        <NButton type="error" ghost block :disabled="busy" @click="ask">删除…</NButton>
+        <p class="keys muted small"><kbd>Delete</kbd> 删除　<kbd>←</kbd> <kbd>→</kbd> 前后翻看</p>
+      </template>
+      <template v-else>
       <div v-for="(p, i) in people" :key="i" class="person">
         <h3 v-if="people.length > 1" class="small muted">人物 {{ i + 1 }}</h3>
         <button v-for="c in p.candidates" :key="c.album_id" class="plain candidate" data-pick :aria-pressed="chosen.includes(c.album_id)" @click="toggle(c.album_id)">
@@ -192,11 +228,26 @@ onUnmounted(() => { removeEventListener('keydown', key); seen.disconnect() })
       <div class="two">
         <NButton title="这是动漫角色，但没有对应的相册" :disabled="busy" @click="mark([photo.id], 'unknown')">是其他角色</NButton>
         <NButton title="不需要归类" :disabled="busy" @click="mark([photo.id], 'ignored')">忽略</NButton>
+        <NButton type="error" ghost :disabled="busy" @click="ask">删除…</NButton>
       </div>
-      <p class="keys muted small"><kbd>1</kbd>–<kbd>9</kbd> 选角色　<kbd>Enter</kbd> 加入　<kbd>U</kbd> 其他角色　<kbd>I</kbd> 忽略　<kbd>←</kbd> <kbd>→</kbd> 前后翻看</p>
+      <p class="keys muted small"><kbd>1</kbd>–<kbd>9</kbd> 选角色　<kbd>Enter</kbd> 加入　<kbd>U</kbd> 其他角色　<kbd>I</kbd> 忽略　<kbd>Delete</kbd> 删除　<kbd>←</kbd> <kbd>→</kbd> 前后翻看</p>
       </div>
+      </template>
     </div>
   </section>
+
+  <NModal :show="asking" preset="dialog" type="error" title="删除这张照片？" positive-text="移到回收站" negative-text="取消"
+    :positive-button-props="{ type: 'error' }" :loading="busy" :mask-closable="!busy" @positive-click="recycle(), false"
+    @negative-click="asking = false" @close="asking = false" @mask-click="asking = false" @esc="asking = false">
+    <div v-if="target" class="ask">
+      <img :src="image(target.id, 's')" alt="" />
+      <div>
+        <p class="file">{{ target.name }}</p>
+        <p>会移到飞牛相册的回收站，<b>30 天后飞牛会把原图从磁盘彻底删除</b>。在那之前，可以到飞牛相册的回收站里还原。</p>
+        <p v-if="target.accepted.length">它已加入{{ target.accepted.map((n) => `「${n}」`).join('') }}，也会从相册里消失。</p>
+      </div>
+    </div>
+  </NModal>
 </template>
 
 <style scoped>
@@ -217,7 +268,12 @@ figure text { fill: #fff; font-weight: 600; text-anchor: middle; dominant-baseli
 .candidate[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 /* 人物多时候选会很长，操作按钮始终可见 */
 .actions { position: sticky; bottom: 0; display: grid; gap: 12px; padding: 10px 0; background: var(--bg); }
-.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.two { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 10px; }
+.ask { display: flex; gap: 14px; }
+.ask img { width: 84px; height: 112px; flex: none; object-fit: cover; border-radius: 8px; background: var(--hole); }
+.ask p { margin: 0 0 8px; }
+.ask > div { min-width: 0; }
+.ask .file { font-weight: 600; }
 .long { overflow: hidden; text-overflow: ellipsis; }
 .wallpage { padding: 0 20px 60px; }
 .bar { position: sticky; top: var(--bar); z-index: 10; display: flex; align-items: center; gap: 10px; padding: 8px 0; background: var(--bg); }

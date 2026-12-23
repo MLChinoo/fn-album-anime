@@ -18,7 +18,8 @@ function undo() {
   const u = last.value
   if (!u) return
   void run(async () => {
-    const r = await api<{ undone: number; already_written: number }>('POST', '/review/undo', { batch: u.batch })
+    const r = typeof u.undo === 'function' ? (await u.undo(), { undone: 1, already_written: 0 })
+      : await api<{ undone: number; already_written: number }>('POST', '/review/undo', { batch: u.undo })
     undos.value = undos.value.filter((x) => x !== u)
     if (r.already_written) message.warning(`${r.already_written} 张已经写入飞牛，无法撤销`)
     if (r.undone) u.restore()

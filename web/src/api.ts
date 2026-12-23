@@ -9,7 +9,7 @@ export interface State {
   enabled_albums?: number
 }
 export interface Group { album_id: number; name: string; count: number }
-export interface Summary { high: number; maybe: number; unknown: number; groups: Group[] }
+export interface Summary { high: number; maybe: number; unknown: number; ignored: number; groups: Group[] }
 export interface GroupPhoto { id: number; name: string; taken: string; distance: number; others: string | null }
 export interface Candidate { album_id: number; name: string; distance: number }
 export interface Person { bbox: { x0: number; y0: number; x1: number; y1: number }; candidates: Candidate[] }

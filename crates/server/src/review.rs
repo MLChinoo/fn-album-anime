@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 
 use crate::db;
 use crate::settings::Settings;
-use crate::suggest::derive;
+use crate::suggest::{UNSORTED, derive};
+
+const IGNORED: &str = "p.verdict='ignored'";
 
 pub fn summary(c: &Connection) -> Result<Value> {
     let count = |tier: &str| c.query_row("SELECT count(*) FROM photos WHERE tier=?", [tier], |r| r.get::<_, i64>(0));
@@ -15,7 +17,8 @@ pub fn summary(c: &Connection) -> Result<Value> {
         GROUP BY a.id ORDER BY count(*) DESC, a.name")?
         .query_map([], |r| Ok(json!({"album_id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "count": r.get::<_, i64>(2)?})))?
         .collect::<Result<_, _>>()?;
-    Ok(json!({"high": count("high")?, "maybe": count("maybe")?, "unknown": count("unknown")?, "groups": groups}))
+    let ignored: i64 = c.query_row(&format!("SELECT count(*) FROM photos p WHERE {IGNORED} AND {UNSORTED}"), [], |r| r.get(0))?;
+    Ok(json!({"high": count("high")?, "maybe": count("maybe")?, "unknown": count("unknown")?, "ignored": ignored, "groups": groups}))
 }
 
 /// 某个角色的高把握照片，由近到远
@@ -30,12 +33,13 @@ pub fn group(c: &Connection, album: i64, offset: u32, limit: u32) -> Result<Vec<
         })))?.collect::<Result<_, _>>()?)
 }
 
-/// 逐张审核用的列表，带人物位置和候选角色。从高把握移来的排在最前
+/// 逐张审核用的列表，带人物位置和候选角色。从高把握移来的、最近忽略的排在最前
 pub fn list(c: &Connection, tier: &str, offset: u32, limit: u32) -> Result<Vec<Value>> {
     let s = Settings::load(c)?;
-    let photos: Vec<(i64, String, String, Option<String>)> = c.prepare("SELECT p.id, p.name, p.taken, iif(h.batch IS NULL, NULL, ifnull(a.name, '已删除的相册'))
+    let filter = if tier == "ignored" { format!("{IGNORED} AND {UNSORTED} AND ?1=?1") } else { "p.tier=?1".into() };
+    let photos: Vec<(i64, String, String, Option<String>)> = c.prepare(&format!("SELECT p.id, p.name, p.taken, iif(h.batch IS NULL, NULL, ifnull(a.name, '已删除的相册'))
         FROM photos p LEFT JOIN held h ON h.photo_id=p.id LEFT JOIN albums a ON a.id=h.album_id
-        WHERE p.tier=? ORDER BY h.batch DESC NULLS LAST, p.taken DESC, p.id DESC LIMIT ? OFFSET ?")?
+        WHERE {filter} ORDER BY ifnull(p.verdict_batch, h.batch) DESC NULLS LAST, p.taken DESC, p.id DESC LIMIT ?2 OFFSET ?3"))?
         .query_map(params![tier, limit, offset], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
     photos.into_iter().map(|(id, name, taken, moved_from)| {
         let people: Vec<(i64, String)> = c.prepare_cached("SELECT id, bbox FROM people WHERE photo_id=? AND area>=? ORDER BY area DESC")?
@@ -138,6 +142,31 @@ pub fn mark(c: &Connection, photos: &[i64], as_: &str) -> Result<i64> {
         }
     }
     Ok(batch)
+}
+
+/// 把忽略的照片放回审核。返回其中会重新出现在审核列表里的数量（不在日期范围内的不会）。
+pub fn unignore(c: &Connection, photos: &[i64]) -> Result<usize> {
+    let s = Settings::load(c)?;
+    let mut shown = 0;
+    for &p in photos {
+        if c.execute("UPDATE photos SET verdict=NULL, verdict_batch=NULL WHERE id=? AND verdict='ignored'", [p])? > 0 {
+            derive(c, p, &s)?;
+            shown += usize::from(exists(c, "SELECT 1 FROM photos WHERE id=? AND tier IS NOT NULL", [p])?);
+        }
+    }
+    Ok(shown)
+}
+
+/// 可以删除的照片的文件名：必须是审核或忽略列表里的，且没有正在等待加入相册。
+pub fn deletable(c: &Connection, photo: i64) -> Result<Option<String>> {
+    Ok(c.query_row("SELECT name FROM photos p WHERE id=? AND gone=0 AND (tier IS NOT NULL OR verdict='ignored')
+        AND NOT EXISTS (SELECT 1 FROM writes w WHERE w.photo_id=p.id AND w.state IN ('queued','writing'))", [photo], |r| r.get(0)).optional()?)
+}
+
+/// 照片进出回收站后更新本地状态；识别结果和用户的决定都保留，还原后照旧。
+pub fn set_gone(c: &Connection, photo: i64, gone: bool) -> Result<()> {
+    c.execute("UPDATE photos SET gone=? WHERE id=?", params![gone, photo])?;
+    derive(c, photo, &Settings::load(c)?)
 }
 
 /// 撤销一次操作中尚未写入飞牛的部分。返回（已撤销照片数，已写入而无法撤销的数量）。

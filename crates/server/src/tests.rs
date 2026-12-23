@@ -37,6 +37,8 @@ struct FakeNas {
     /// 照片日期，默认 2026:01:01
     days: HashMap<i64, &'static str>,
     writes: Vec<(i64, Vec<i64>)>,
+    /// 回收站里的照片
+    bin: BTreeMap<i64, String>,
     /// 报告成功但实际没写
     lie: bool,
     reject_writes: bool,
@@ -88,6 +90,19 @@ async fn fake_nas() -> (Fake, Endpoint) {
             }
             if !n.lie {
                 n.albums.get_mut(&album).unwrap().extend(ids);
+            }
+            good(Value::Null)
+        }))
+        .route("/p/api/v1/recycle-bin/{action}", post(async |State(n): State<Fake>, UrlPath(action): UrlPath<String>, Json(b): Json<Value>| {
+            let mut n = n.lock().unwrap();
+            if n.reject_writes {
+                return Json(json!({"code": 500, "msg": "没有权限"})).into_response();
+            }
+            for id in b["ids"].as_array().unwrap().iter().map(|i| i.as_i64().unwrap()) {
+                let FakeNas { photos, bin, .. } = &mut *n;
+                let (from, to) = if action == "add" { (photos, bin) } else { assert_eq!(action, "restore"); (bin, photos) };
+                let x = from.remove(&id).unwrap();
+                to.insert(id, x);
             }
             good(Value::Null)
         }))
@@ -342,6 +357,69 @@ async fn held_photos_wait_for_individual_review() {
     assert_eq!(w.written(), [(2, vec![4]), (9, vec![2])]);
     w.sync().await;
     assert_eq!(w.tiers().await, "1=high 3=high 5=maybe");
+}
+
+async fn ignored_photos_can_be_listed_and_put_back() {
+    let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.4"), (3, "2:0.4"), (4, "1:0.4")]).await;
+    w.scan().await;
+    for ids in [&[2][..], &[1, 3]] {
+        w.app.db.tx(move |c| crate::review::mark(c, ids, "ignored")).await.unwrap();
+    }
+    w.app.db.tx(|c| crate::review::mark(c, &[4], "unknown")).await.unwrap();
+    let list = async |w: &World| {
+        let (l, n) = w.app.db.call(|c| Ok((crate::review::list(c, "ignored", 0, 60)?, crate::review::summary(c)?["ignored"].clone()))).await.unwrap();
+        assert_eq!(n, l.len());
+        l.iter().map(|p| p["id"].to_string()).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(list(&w).await, "3 1 2", "最近忽略的在前，不含其他角色");
+    // 用户在飞牛里自己归类后，不再列出
+    w.nas.lock().unwrap().albums.get_mut(&9).unwrap().insert(3);
+    w.sync().await;
+    assert_eq!(list(&w).await, "1 2");
+    assert_eq!(w.app.db.tx(|c| crate::review::unignore(c, &[1, 2, 4, 999])).await.unwrap(), 2);
+    assert_eq!(w.tiers().await, "1=high 2=unknown", "回到原来的分档，标为其他角色的不受影响");
+    assert_eq!(list(&w).await, "");
+}
+
+async fn recycling_needs_a_listed_photo_and_can_be_undone() {
+    let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.15"), (3, "2:0.4"), (4, "1:0.05 2:0.06")]).await;
+    w.scan().await;
+    w.app.db.tx(|c| crate::review::mark(c, &[3], "ignored")).await.unwrap();
+    let url = listen(api::router(w.app.clone())).await;
+    let http = client();
+    assert_eq!(http.post(format!("{url}/api/review/photos/2/recycle")).send().await.unwrap().status().as_u16(), 401, "未登录不能删除");
+    let r = http.post(format!("{url}/api/setup")).header("content-type", "application/json").body(r#"{"password":"long enough"}"#).send().await.unwrap();
+    let cookie = r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let post = async |path: &str| http.post(format!("{url}/api{path}")).header("cookie", &cookie).send().await.unwrap().status().as_u16();
+    let bin = |w: &World| w.nas.lock().unwrap().bin.keys().copied().collect::<Vec<_>>();
+
+    // 已在相册里的参考图、不存在的照片，都不能删
+    assert_eq!((post("/review/photos/100/recycle").await, post("/review/photos/999/recycle").await), (409, 409));
+    // 等待加入相册的也不能删
+    w.group(1, &[4], &[]).await;
+    assert_eq!(post("/review/photos/4/recycle").await, 409);
+    assert!(bin(&w).is_empty());
+    // 飞牛拒绝时，照片仍留在列表里
+    w.nas.lock().unwrap().reject_writes = true;
+    assert_eq!(post("/review/photos/2/recycle").await, 502);
+    w.nas.lock().unwrap().reject_writes = false;
+    assert_eq!(w.tiers().await, "1=high 2=maybe 4=high");
+
+    assert_eq!((post("/review/photos/2/recycle").await, post("/review/photos/3/recycle").await), (200, 200));
+    assert_eq!(bin(&w), [2, 3]);
+    assert_eq!(post("/review/photos/2/recycle").await, 409, "重复提交");
+    w.sync().await;
+    assert_eq!(w.tiers().await, "1=high 4=high");
+
+    // 还原后回到原处，不重新识别
+    let analyzed = w.analyzed.0.lock().unwrap().len();
+    assert_eq!((post("/review/photos/2/restore").await, post("/review/photos/3/restore").await), (200, 200));
+    assert_eq!(post("/review/photos/1/restore").await, 409);
+    assert!(bin(&w).is_empty());
+    w.sync().await;
+    assert_eq!(w.tiers().await, "1=high 2=maybe 4=high");
+    assert_eq!(w.text("SELECT id AS x FROM photos WHERE verdict='ignored'").await, "3");
+    assert_eq!(w.analyzed.0.lock().unwrap().len(), analyzed);
 }
 
 async fn old_databases_gain_the_new_table() {

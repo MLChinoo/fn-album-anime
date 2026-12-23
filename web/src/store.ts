@@ -66,12 +66,13 @@ export function useRun() {
 
 // ---- 撤销 ----
 
-export interface Undo { batch: number; text: string; until: number; restore: () => void }
+/** 撤销：审核操作按批次号撤销，其他操作自带撤销方法 */
+export interface Undo { undo: number | (() => Promise<unknown>); text: string; until: number; restore: () => void }
 /** 仍可撤销的操作，最近的在最后 */
 export const undos = ref<Undo[]>([])
 
-export function offerUndo(batch: number, text: string, seconds: number, restore: () => void) {
-  undos.value.push({ batch, text, until: Date.now() + seconds * 1000, restore })
+export function offerUndo(undo: Undo['undo'], text: string, seconds: number, restore: () => void) {
+  undos.value.push({ undo, text, until: Date.now() + seconds * 1000, restore })
 }
 
 // ---- 页面切换 ----

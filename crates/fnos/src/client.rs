@@ -212,9 +212,22 @@ impl Photos {
 
     /// 写入操作：只能在用户确认之后调用。
     pub async fn add_to_album(&self, album: &Album, photo_ids: &[i64]) -> Result<()> {
-        let path = format!("{API}/gallery/addTo/album");
         // id 必须是数字，传字符串会被拒绝
-        let body = json!({"ids": photo_ids, "album_id": album.album_id, "album_name": album.album_name}).to_string();
+        self.post("gallery/addTo/album", json!({"ids": photo_ids, "album_id": album.album_id, "album_name": album.album_name})).await
+    }
+
+    /// 移到飞牛相册自带的回收站：文件仍在原处，30 天后由飞牛连同文件彻底删除。只能在用户确认之后调用。
+    pub async fn recycle(&self, photo_ids: &[i64]) -> Result<()> {
+        self.post("recycle-bin/add", json!({"ids": photo_ids})).await
+    }
+
+    /// 从回收站还原
+    pub async fn restore(&self, photo_ids: &[i64]) -> Result<()> {
+        self.post("recycle-bin/restore", json!({"ids": photo_ids})).await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<()> {
+        let (path, body) = (format!("{API}/{path}"), body.to_string());
         let r = self.send(self.0.http.post(self.url(&path)?)
             .header("authx", authx_post(&path, &body))
             .header(header::CONTENT_TYPE, "application/json")
