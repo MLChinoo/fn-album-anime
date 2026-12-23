@@ -23,12 +23,26 @@ export interface Tasks {
   unsorted: number; pending: number; references_pending: number; failed: number
   writes_queued: number; writes_failed: number; writes_stopped: string | null
   since: string | null; until: string | null; seconds_per_photo: number
+  removing: number; duplicates: DupProgress | null
 }
 export interface Write { id: number; photo_id: number; album: string | null; state: 'queued' | 'writing' | 'done' | 'failed'; error: string | null; at: number }
 export interface Event { at: number; level: string; message: string }
+export interface DupProgress { total: number; printed: number; compared: number; failed: number }
+export type DupTier = 'same' | 'cropped' | 'different'
+export interface DupSummary extends DupProgress {
+  enabled: boolean; inherit_albums: boolean; keep_one: boolean; groups: Record<DupTier, number>
+  removing: number; remove_error: string | null; phase: string; error: string | null
+}
+export interface DupPhoto {
+  id: number; name: string; taken: string; kind: string; width: number; height: number; size: number
+  camera: boolean; live: boolean; albums: string[]; match: { kind: DupTier; score: number; overlap: number } | null
+}
+/** 由好到差，第一张是建议保留的 */
+export interface DupGroup { tier: DupTier; photos: DupPhoto[] }
 export interface Settings {
   high: number; maybe: number; min_area: number; references: number; small_album: number
   scan_hours: number; window: [string, string] | null; threads: number; skip_camera: boolean; since: string | null; until: string | null; paused: boolean
+  find_duplicates: boolean; inherit_albums: boolean; keep_one: boolean
   proxy: string; mirror: string
 }
 export interface Preview { unsorted: number; pending: number; seconds_per_photo: number }

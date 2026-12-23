@@ -21,7 +21,7 @@ function undo() {
     const r = typeof u.undo === 'function' ? (await u.undo(), { undone: 1, already_written: 0 })
       : await api<{ undone: number; already_written: number }>('POST', '/review/undo', { batch: u.undo })
     undos.value = undos.value.filter((x) => x !== u)
-    if (r.already_written) message.warning(`${r.already_written} 张已经写入飞牛，无法撤销`)
+    if (r.already_written) message.warning(`${r.already_written} 张已经写入或移走，无法撤销`)
     if (r.undone) u.restore()
     await refreshSummary()
   })

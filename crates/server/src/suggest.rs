@@ -34,6 +34,11 @@ fn in_range(s: &Settings) -> String {
     format!("1{}{}", limit(">=", &s.since), limit("<=", &s.until))
 }
 
+/// 用户设定的扫描范围（日期、是否跳过相机照片）内的照片，包括已归类的；查重用
+pub fn in_scope(s: &Settings) -> String {
+    format!("p.gone=0 AND {} AND {}", kind_filter(s), in_range(s))
+}
+
 /// 范围内的未归类照片：总数、其中还没识别的
 pub fn count_unsorted(c: &Connection, s: &Settings) -> Result<(i64, i64)> {
     Ok(c.query_row(&format!("SELECT count(*), ifnull(sum(p.scan='pending'),0) FROM photos p WHERE {} AND {} AND {UNSORTED}", kind_filter(s), in_range(s)),

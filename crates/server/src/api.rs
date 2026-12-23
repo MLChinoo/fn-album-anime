@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::app::{App, PendingLogin};
 use crate::settings::Settings;
-use crate::{auth, db, review, suggest, update, web, writer};
+use crate::{auth, db, duplicates, review, suggest, update, web, writer};
 
 type Shared = State<Arc<App>>;
 type Reply = Result<Json<Value>, ApiError>;
@@ -64,6 +64,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/review/mark", post(mark))
         .route("/review/unignore", post(unignore))
         .route("/review/undo", post(undo))
+        .route("/duplicates", get(duplicates_summary))
+        .route("/duplicates/groups", get(duplicate_groups))
+        .route("/duplicates/start", post(find_duplicates))
+        .route("/duplicates/resolve", post(resolve_duplicates))
+        .route("/duplicates/dismiss", post(dismiss_duplicates))
         .route("/photos/{id}/{size}", get(photo_image))
         .route("/tasks", get(tasks))
         .route("/tasks/scan", post(scan_now))
@@ -424,6 +429,45 @@ async fn undo(State(app): Shared, Json(f): Json<Undo>) -> Reply {
     Ok(Json(json!({"undone": undone, "already_written": already_written})))
 }
 
+// ---- 查重 ----
+
+async fn duplicates_summary(State(app): Shared) -> Reply {
+    let status = app.status.lock().unwrap().clone();
+    let mut out = app.db.call(|c| duplicates::summary(c)).await?;
+    out["phase"] = status.phase.into();
+    out["error"] = status.error.into();
+    Ok(Json(out))
+}
+
+async fn duplicate_groups(State(app): Shared, Query(p): Query<Page>) -> Reply {
+    Ok(Json(json!(app.db.call(move |c| duplicates::list(c, &p.tier, p.offset as usize, p.limit.min(100) as usize)).await?)))
+}
+
+async fn find_duplicates(State(app): Shared) -> Reply {
+    app.db.tx(|c| Settings { find_duplicates: true, ..Settings::load(c)? }.save(c)).await?;
+    app.force.store(true, Relaxed);
+    app.wake.notify_one();
+    ok()
+}
+
+#[derive(Deserialize)]
+struct Choices {
+    groups: Vec<duplicates::Choice>,
+}
+
+async fn resolve_duplicates(State(app): Shared, Json(f): Json<Choices>) -> Reply {
+    if !(1..=100).contains(&f.groups.len()) {
+        return Err(bad("选择无效"));
+    }
+    let (batch, removing) = app.db.tx(move |c| duplicates::resolve(c, &f.groups)).await?.map_err(|e| ApiError(StatusCode::CONFLICT, e.into()))?;
+    Ok(Json(json!({"batch": batch, "removing": removing, "undo_seconds": app.undo_seconds})))
+}
+
+async fn dismiss_duplicates(State(app): Shared, Json(f): Json<Ids>) -> Reply {
+    let batch = app.db.tx(move |c| duplicates::dismiss(c, &f.ids)).await?;
+    Ok(Json(json!({"batch": batch, "undo_seconds": app.undo_seconds})))
+}
+
 /// 缩略图由后端代为读取，浏览器接触不到飞牛的令牌。
 async fn photo_image(State(app): Shared, Path((id, size)): Path<(i64, String)>) -> Result<Response, ApiError> {
     let column = match size.as_str() {
@@ -460,6 +504,8 @@ async fn tasks(State(app): Shared) -> Reply {
             "writes_queued": one("SELECT count(*) FROM writes WHERE state IN ('queued','writing')".into())?,
             "writes_failed": one("SELECT count(*) FROM writes WHERE state='failed'".into())?,
             "writes_stopped": writer::stopped(c)?,
+            "removing": one("SELECT count(*) FROM removals WHERE state IN ('queued','working')".into())?,
+            "duplicates": if s.find_duplicates { duplicates::progress(c, &s)? } else { Value::Null },
         }))
     }).await?;
     out["phase"] = status.phase.into();

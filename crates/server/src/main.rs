@@ -2,6 +2,7 @@ mod api;
 mod app;
 mod auth;
 mod db;
+mod duplicates;
 mod engine;
 mod nas;
 mod paths;
@@ -34,6 +35,9 @@ fn main() -> Result<()> {
     }
     // SAFETY: 只影响之后新建文件的权限。数据库里有照片特征和密码摘要，不给其他用户读
     unsafe { libc::umask(0o077) };
+    // SAFETY: 此时还没有其他线程。大块内存（主要是图片）用完立即还给系统，否则查重后会多占几十 MB
+    #[cfg(target_env = "gnu")]
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 256 * 1024) };
     // N100 只有 4 核，两个线程足够，也更省内存
     let code = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(8).enable_all().build()?.block_on(serve())?;
     std::process::exit(code)

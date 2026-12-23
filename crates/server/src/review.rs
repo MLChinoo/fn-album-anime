@@ -59,13 +59,14 @@ pub fn list(c: &Connection, tier: &str, offset: u32, limit: u32) -> Result<Vec<V
     }).collect()
 }
 
-fn next_batch(c: &Connection) -> Result<i64> {
+pub fn next_batch(c: &Connection) -> Result<i64> {
     let n = db::get(c, "last_batch")?.unwrap_or(0i64) + 1;
     db::set(c, "last_batch", &n)?;
     Ok(n)
 }
 
-fn decide(c: &Connection, photo: i64, album: i64, accepted: bool, batch: i64) -> Result<()> {
+/// 记录用户对一个（照片，相册）的决定；同意时排队等待写入
+pub fn decide(c: &Connection, photo: i64, album: i64, accepted: bool, batch: i64) -> Result<()> {
     c.prepare_cached("INSERT INTO decisions VALUES (?1,?2,?3,?4) ON CONFLICT DO UPDATE SET accepted=?3, batch=?4")?
         .execute(params![photo, album, accepted, batch])?;
     if accepted {
@@ -175,7 +176,7 @@ pub fn undo(c: &Connection, batch: i64) -> Result<(usize, usize)> {
             UNION SELECT photo_id FROM held WHERE batch=?1")?
         .query_map([batch], |r| r.get(0))?.collect::<Result<_, _>>()?;
     let s = Settings::load(c)?;
-    let (mut undone, mut kept) = (0, 0);
+    let (mut undone, mut kept) = crate::duplicates::undo(c, batch)?;
     for p in photos {
         let started: Option<i64> = c.query_row("SELECT 1 FROM writes WHERE photo_id=? AND batch=? AND (state IN ('writing','done') OR attempts>0) LIMIT 1",
             [p, batch], |r| r.get(0)).optional()?;

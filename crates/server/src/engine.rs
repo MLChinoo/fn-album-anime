@@ -10,6 +10,7 @@ use rusqlite::params;
 
 use crate::app::App;
 use crate::db;
+use crate::duplicates::{self, Finder};
 use crate::settings::Settings;
 use crate::suggest::{self, References};
 use crate::worker::{Analyzer, Reply, WorkerError};
@@ -26,6 +27,7 @@ pub struct Scanner {
     app: Arc<App>,
     analyzer: Box<dyn Analyzer>,
     refs: Option<Arc<References>>,
+    finder: Finder,
     bad_streak: u32,
 }
 
@@ -37,7 +39,7 @@ pub enum Next {
 
 impl Scanner {
     pub fn new(app: Arc<App>, analyzer: Box<dyn Analyzer>) -> Self {
-        Self { app, analyzer, refs: None, bad_streak: 0 }
+        Self { app, analyzer, refs: None, finder: Finder::default(), bad_streak: 0 }
     }
 
     pub async fn run(mut self) {
@@ -77,6 +79,7 @@ impl Scanner {
     fn release(&mut self) {
         self.analyzer.release();
         self.refs = None;
+        self.finder.release();
         #[cfg(target_env = "gnu")]
         // SAFETY: 只是让分配器把空闲内存还给系统
         unsafe { libc::malloc_trim(0) };
@@ -98,6 +101,7 @@ impl Scanner {
 
         if app.sync_now.load(Relaxed) || db::now() >= last_sync + i64::from(s.scan_hours) * 3600 {
             self.sync(&nas).await?;
+            self.finder.release(); // 照片可能已经变化
             app.sync_now.store(false, Relaxed);
             return Ok(Next::Again);
         }
@@ -145,6 +149,15 @@ impl Scanner {
                 app.db.tx(move |c| suggest::derive(c, photo, &Settings::load(c)?)).await?;
             }
             return Ok(Next::Again);
+        }
+        if s.find_duplicates {
+            self.analyzer.release(); // 查重不用模型，先把内存还回去
+            if self.finder.step(&app, &nas, &s).await? {
+                return Ok(Next::Again);
+            }
+            if self.finder.release() {
+                self.release(); // 刚刚做完，立即归还内存
+            }
         }
         app.force.store(false, Relaxed);
         app.phase("idle");
@@ -258,9 +271,18 @@ pub async fn write_step(app: &App) -> Result<Duration> {
     })
 }
 
+/// 先写入相册；没有要写的，再处理用户确认过的删除。
+pub async fn write_or_remove(app: &App) -> Result<Duration> {
+    let wait = write_step(app).await?;
+    if wait.is_zero() {
+        return Ok(wait);
+    }
+    Ok(duplicates::remove_step(app, app.undo_seconds).await?.unwrap_or(wait))
+}
+
 pub async fn write_loop(app: Arc<App>) {
     loop {
-        let wait = match write_step(&app).await {
+        let wait = match write_or_remove(&app).await {
             Ok(w) => w,
             Err(e) => {
                 app.event("error", format!("写入任务出错：{e:#}")).await;

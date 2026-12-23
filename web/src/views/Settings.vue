@@ -120,6 +120,10 @@ const logout = () => run(async () => { await api('POST', '/logout', {}); await r
         </div></div>
       </NFormItem>
       <NFormItem label="识别线程"><div class="field"><NInputNumber v-model:value="s.threads" :min="1" :max="8" class="n" /><span class="muted small">N100 建议用 2。</span></div></NFormItem>
+      <h2>查重</h2>
+      <NFormItem label="自动查重"><div class="field"><NSwitch v-model:value="s.find_duplicates" /><span class="muted small">识别完成后查找重复和相似的照片。范围跟随上面的“照片日期范围”和“跳过相机照片”，包括已归类的照片。</span></div></NFormItem>
+      <NFormItem label="保留相册归类"><div class="field"><NSwitch v-model:value="s.inherit_albums" /><span class="muted small">删除前，先让保留的照片加入被删照片所在的相册；加入成功后才删除。</span></div></NFormItem>
+      <NFormItem label="每组至少留一张"><div class="field"><NSwitch v-model:value="s.keep_one" /><span class="muted small">关闭后可以把整组照片都移到回收站，每次仍会再确认。</span></div></NFormItem>
       <h2>更新下载</h2>
       <NFormItem label="代理"><NInput v-model:value="s.proxy" placeholder="http://192.168.1.2:7890" clearable /></NFormItem>
       <NFormItem label="GitHub 镜像"><NInput v-model:value="s.mirror" placeholder="https://镜像地址/" clearable /></NFormItem>

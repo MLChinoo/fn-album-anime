@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
-bundle = { version = "0.1.0", path = "../bundle" }
+bundle = { path = "../bundle" }
 nix = { version = "0.32.0", features = ["process", "signal", "user", "fs"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

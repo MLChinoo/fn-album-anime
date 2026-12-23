@@ -51,6 +51,7 @@ fn apply(c: &Connection, s: &Snapshot) -> Result<Changes> {
     let mut stale = c.prepare("DELETE FROM photos WHERE id=? AND uuid<>?")?;
     let mut put = c.prepare("INSERT INTO photos (id, uuid, name, kind, taken, m_url, s_url) VALUES (?1,?2,?3,?4,?5,?6,?7)
         ON CONFLICT (id) DO UPDATE SET name=?3, kind=?4, taken=?5, m_url=?6, s_url=?7, gone=0")?;
+    let mut info = c.prepare("INSERT OR REPLACE INTO photo_info VALUES (?,?,?,?,?)")?;
     let (mut seen, mut added) = (HashSet::new(), 0);
     for p in s.photos.iter().filter(|p| p.category != "video") {
         // 刚上传的照片可能还没有缩略图，留到下次同步
@@ -60,6 +61,7 @@ fn apply(c: &Connection, s: &Snapshot) -> Result<Changes> {
             c.execute("DELETE FROM writes WHERE photo_id=?", [p.id])?;
         }
         put.execute(params![p.id, p.uuid, p.file_name, p.file_type.to_lowercase(), p.date_time, m, p.small_url().unwrap_or(m)])?;
+        info.execute([p.id, p.width, p.height, p.file_size, i64::from(p.is_live != 0)])?;
         seen.insert(p.id);
         added += usize::from(!existed.contains(&p.id));
     }

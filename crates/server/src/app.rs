@@ -49,7 +49,7 @@ pub struct PendingLogin {
 
 #[derive(Clone, Default, Serialize)]
 pub struct Status {
-    /// disconnected / syncing / no_albums / paused / waiting / references / ranking / scanning / idle
+    /// disconnected / syncing / no_albums / paused / waiting / references / ranking / scanning / fingerprints / comparing / idle
     pub phase: &'static str,
     pub error: Option<String>,
     /// 最近识别一张照片平均要多少秒，0 表示还不知道

@@ -7,6 +7,7 @@ import Review from './views/Review.vue'
 import { num, page, phaseText, refreshState, refreshSummary, refreshTasks, store, usePoll, type Page } from './store'
 
 const Tasks = defineAsyncComponent(() => import('./views/Tasks.vue'))
+const Duplicates = defineAsyncComponent(() => import('./views/Duplicates.vue'))
 const Settings = defineAsyncComponent(() => import('./views/Settings.vue'))
 
 const ready = computed(() => !!store.state?.logged_in && store.state.nas?.state !== 'none' && !!store.state.enabled_albums)
@@ -17,7 +18,7 @@ watch(() => store.tasks?.error, (e) => { if (e) void refreshState() })
 watch(ready, (on) => { if (on) void pollReview() })
 
 const nav: { id: Page; name: string }[] = [
-  { id: 'review', name: '审核' }, { id: 'albums', name: '相册' }, { id: 'tasks', name: '任务' }, { id: 'settings', name: '设置' },
+  { id: 'review', name: '审核' }, { id: 'duplicates', name: '查重' }, { id: 'albums', name: '相册' }, { id: 'tasks', name: '任务' }, { id: 'settings', name: '设置' },
 ]
 const waiting = computed(() => (store.summary ? store.summary.high + store.summary.maybe : 0))
 const progress = computed(() => {
@@ -25,6 +26,7 @@ const progress = computed(() => {
   if (!t) return ''
   if (t.phase === 'scanning') return `正在识别，还剩 ${num(t.pending)} 张`
   if (t.phase === 'references') return `正在建立参考库，还剩 ${num(t.references_pending)} 张`
+  if (t.duplicates && ['fingerprints', 'comparing'].includes(t.phase)) return `正在查重，还剩 ${num(t.duplicates.total - t.duplicates.compared - t.duplicates.failed)} 张`
   return phaseText(t)
 })
 </script>
@@ -49,6 +51,7 @@ const progress = computed(() => {
     </div>
     <main>
       <Review v-if="page === 'review'" />
+      <Duplicates v-else-if="page === 'duplicates'" />
       <Albums v-else-if="page === 'albums'" />
       <Tasks v-else-if="page === 'tasks'" />
       <Settings v-else />

@@ -40,8 +40,24 @@ pub struct Photo {
     /// `YYYY:MM:DD HH:mm:ss`
     #[serde(default)]
     pub date_time: String,
+    /// 原图的宽、高和字节数；飞牛没有给出时为 0
+    #[serde(default, deserialize_with = "number")]
+    pub width: i64,
+    #[serde(default, deserialize_with = "number")]
+    pub height: i64,
+    #[serde(default, deserialize_with = "number")]
+    pub file_size: i64,
+    /// 非 0 表示动态照片，删除时会连同动态部分一起删掉
+    #[serde(default, deserialize_with = "number")]
+    pub is_live: i64,
     #[serde(default)]
     additional: Additional,
+}
+
+/// 只用于显示和排序的数字：格式不符时当作没有，不影响同步
+fn number<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<i64, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_i64().or_else(|| v.as_bool().map(i64::from)).or_else(|| v.as_str()?.parse().ok()).unwrap_or(0).max(0))
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

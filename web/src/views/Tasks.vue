@@ -40,6 +40,13 @@ const states = { queued: '等待写入', writing: '正在写入', done: '已加�
       <div v-if="t.failed" class="row"><span>有 {{ num(t.failed) }} 张照片识别失败，已跳过。</span><NButton size="small" @click="act('/tasks/retry', {}, '已重新加入识别')">重试</NButton></div>
     </section>
 
+    <section v-if="t?.duplicates" class="panel box">
+      <div class="row"><h2 class="grow">查重</h2><a href="#/duplicates" class="link">查看结果</a></div>
+      <p class="muted num">
+        扫描范围内有 {{ num(t.duplicates.total) }} 张照片，已比对 {{ num(t.duplicates.compared) }} 张<template v-if="t.duplicates.failed">，{{ num(t.duplicates.failed) }} 张读取失败、已跳过</template>。<template v-if="t.removing">{{ num(t.removing) }} 张等待移到回收站。</template>
+      </p>
+    </section>
+
     <section v-if="t && (t.writes_queued || t.writes_failed || t.writes_stopped)" class="panel box">
       <h2>写入飞牛</h2>
       <p class="num">{{ num(t.writes_queued) }} 张等待写入<template v-if="t.writes_failed">，{{ num(t.writes_failed) }} 张失败</template>。</p>
@@ -78,6 +85,7 @@ const states = { queued: '等待写入', writing: '正在写入', done: '已加�
 </template>
 
 <style scoped>
+.link { color: var(--accent); }
 .box { padding: 18px 20px; display: grid; gap: 12px; }
 ul { list-style: none; margin: 0; padding: 0; }
 li { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--line); }

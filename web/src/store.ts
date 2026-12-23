@@ -77,7 +77,7 @@ export function offerUndo(undo: Undo['undo'], text: string, seconds: number, res
 
 // ---- 页面切换 ----
 
-const pages = ['review', 'albums', 'tasks', 'settings'] as const
+const pages = ['review', 'duplicates', 'albums', 'tasks', 'settings'] as const
 export type Page = (typeof pages)[number]
 const read = (): Page => pages.find((p) => location.hash === `#/${p}`) ?? 'review'
 export const page = ref<Page>(read())
@@ -101,7 +101,7 @@ export const range = (since: string | null, until: string | null) =>
 
 export const phases: Record<string, string> = {
   disconnected: '未连接飞牛', syncing: '正在同步图库', references: '正在建立参考库', ranking: '正在重新比对',
-  scanning: '正在识别', idle: '全部识别完成', paused: '已暂停', waiting: '等待运行时段', no_albums: '还没有选择角色相册',
+  scanning: '正在识别', fingerprints: '正在查重：读取照片', comparing: '正在查重：比对画面', idle: '全部识别完成', paused: '已暂停', waiting: '等待运行时段', no_albums: '还没有选择角色相册',
 }
 export const phaseText = (t: Tasks | null) => (t && phases[t.phase]) || '正在启动'
 /** 快捷键不应打断输入 */

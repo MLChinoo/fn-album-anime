@@ -7,13 +7,13 @@ edition.workspace = true
 anyhow = "1.0.105"
 argon2 = "0.6.0"
 axum = "0.8.9"
-bundle = { version = "0.1.0", path = "../bundle" }
+bundle = { path = "../bundle" }
 flate2 = "1.1.11"
-fnos = { version = "0.1.0", path = "../fnos" }
+fnos = { path = "../fnos" }
 futures-util = "0.3.34"
 libc = "0.2.192"
 rand = "0.10.5"
-recognize = { version = "0.1.0", path = "../recognize" }
+recognize = { path = "../recognize" }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "stream", "socks"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 rust-embed = "8"
@@ -28,4 +28,5 @@ webpki-roots = "1.0.12"
 
 [dev-dependencies]
 ed25519-dalek = "3.0.0"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 tempfile = "3.27.0"

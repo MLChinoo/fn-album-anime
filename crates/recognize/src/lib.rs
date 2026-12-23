@@ -5,6 +5,7 @@
 
 mod detect;
 mod rank;
+pub mod similar;
 
 pub use detect::BBox;
 pub use rank::{Reference, distance, rank};

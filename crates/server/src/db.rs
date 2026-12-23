@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
+use recognize::similar::PRINT_VERSION;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -83,6 +84,45 @@ CREATE TABLE IF NOT EXISTS held (
   album_id INTEGER NOT NULL, batch INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS held_batch ON held (batch);
+
+-- 原图的宽、高和字节数，0 表示不知道；live 表示动态照片
+CREATE TABLE IF NOT EXISTS photo_info (
+  photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,
+  width INTEGER NOT NULL, height INTEGER NOT NULL, size INTEGER NOT NULL, live INTEGER NOT NULL
+);
+-- 查重：相似的两张照片，a < b
+CREATE TABLE IF NOT EXISTS dup_pairs (
+  a INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
+  b INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
+  kind TEXT NOT NULL, score REAL NOT NULL, overlap REAL NOT NULL, PRIMARY KEY (a, b)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS dup_pairs_b ON dup_pairs (b);
+-- 已经和其余照片比较过的照片
+CREATE TABLE IF NOT EXISTS dup_done (photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE);
+-- 用户看过并决定都保留的配对，不再提示
+CREATE TABLE IF NOT EXISTS dup_dismissed (
+  a INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
+  b INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
+  batch INTEGER NOT NULL, PRIMARY KEY (a, b)
+) WITHOUT ROWID;
+-- 用户确认要移到回收站的照片。keep 是同组保留的照片（JSON 数组，最好的在前）
+CREATE TABLE IF NOT EXISTS removals (
+  photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,
+  keep TEXT NOT NULL, inherit INTEGER NOT NULL, batch INTEGER NOT NULL,
+  state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','working','done','failed','canceled')),
+  attempts INTEGER NOT NULL DEFAULT 0, error TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS removals_state ON removals (state);
+";
+
+/// 图片指纹随时可以重算，单独放一个文件，不进备份。
+const CACHE: &str = "
+CREATE TABLE cache.prints (
+  photo_id INTEGER PRIMARY KEY, uuid TEXT NOT NULL,
+  data BLOB,                                   -- NULL 表示还没成功
+  attempts INTEGER NOT NULL DEFAULT 0
+);
 ";
 
 #[derive(Clone)]
@@ -98,6 +138,15 @@ impl Db {
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-8000;")?;
         c.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&mut c)?;
+        let cache = path.with_file_name("prints.db");
+        if attach_cache(&c, &cache.to_string_lossy()).is_err() {
+            // 文件损坏：删掉重算
+            let _ = c.execute_batch("DETACH cache");
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", cache.display()));
+            }
+            attach_cache(&c, &cache.to_string_lossy()).context("无法打开指纹数据库")?;
+        }
         Ok(Self(Arc::new(Mutex::new(c))))
     }
 
@@ -135,6 +184,20 @@ fn migrate(c: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+fn attach_cache(c: &Connection, path: &str) -> Result<()> {
+    c.execute("ATTACH ? AS cache", [path])?;
+    c.execute_batch("PRAGMA cache.journal_mode=WAL; PRAGMA cache.synchronous=NORMAL;")?;
+    let found: u32 = c.query_row("PRAGMA cache.user_version", [], |r| r.get(0))?;
+    if found != PRINT_VERSION {
+        // 新文件，或指纹算法变了：以前的比较结果也作废，用户的决定保留
+        c.execute_batch("DROP TABLE IF EXISTS cache.prints; DELETE FROM dup_done; DELETE FROM dup_pairs;")?;
+        c.execute_batch(CACHE)?;
+        c.pragma_update(Some("cache"), "user_version", PRINT_VERSION)?;
+    }
+    c.query_row("SELECT count(*) FROM (SELECT 1 FROM cache.prints LIMIT 1)", [], |_| Ok(()))?;
+    Ok(())
+}
+
 pub fn get<T: DeserializeOwned>(c: &Connection, key: &str) -> Result<Option<T>> {
     let raw: Option<String> = c.query_row("SELECT value FROM meta WHERE key=?", [key], |r| r.get(0)).optional()?;
     raw.map(|r| serde_json::from_str(&r).with_context(|| format!("设置 {key} 已损坏"))).transpose()
@@ -158,6 +221,7 @@ pub fn memory() -> Connection {
     let mut c = Connection::open_in_memory().unwrap();
     c.execute_batch("PRAGMA foreign_keys=ON").unwrap();
     migrate(&mut c).unwrap();
+    attach_cache(&c, ":memory:").unwrap();
     c
 }
 

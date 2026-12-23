@@ -27,6 +27,12 @@ pub struct Settings {
     pub since: Option<String>,
     pub until: Option<String>,
     pub paused: bool,
+    /// 识别完成后查找重复和相似的照片，范围与扫描相同
+    pub find_duplicates: bool,
+    /// 删除重复照片前，先让保留的照片加入它所在的相册
+    pub inherit_albums: bool,
+    /// 每组重复照片至少保留一张
+    pub keep_one: bool,
     /// 下载更新用的代理，如 http://10.0.0.2:7890
     pub proxy: String,
     /// GitHub 镜像前缀，拼在完整下载地址之前
@@ -37,7 +43,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             high: 0.12, maybe: 0.178, min_area: 0.05, references: 20, small_album: 7, scan_hours: 6,
-            window: None, threads: 2, skip_camera: true, since: None, until: None, paused: false, proxy: String::new(), mirror: String::new(),
+            window: None, threads: 2, skip_camera: true, since: None, until: None, paused: false,
+            find_duplicates: false, inherit_albums: true, keep_one: true, proxy: String::new(), mirror: String::new(),
         }
     }
 }
