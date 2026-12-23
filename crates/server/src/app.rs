@@ -1,0 +1,96 @@
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI64};
+
+use anyhow::Result;
+use bundle::Manifest;
+use serde::Serialize;
+use tokio::sync::{Notify, Semaphore, watch};
+
+use crate::auth::Limiter;
+use crate::db::{self, Db};
+use crate::nas::Nas;
+use crate::update::Updater;
+use crate::writer;
+
+pub struct App {
+    pub db: Db,
+    pub nas: Nas,
+    pub data: PathBuf,
+    pub updater: Updater,
+    pub limiter: Mutex<Limiter>,
+    pub pending_login: Mutex<Option<PendingLogin>>,
+    /// 唤醒扫描任务，立即重新检查有没有事做
+    pub wake: Notify,
+    pub sync_now: AtomicBool,
+    /// 用户手动开始的扫描，不受运行时段限制，直到这一轮完成
+    pub force: AtomicBool,
+    /// 参考库可能变了，需要重新载入
+    pub refs_dirty: AtomicBool,
+    /// 最近一次写入成功的时间；等用户告一段落再重排，免得审核时列表跳动
+    pub learned_at: AtomicI64,
+    /// 同步和写入互斥，也用来在退出前等写入完成
+    pub nas_busy: tokio::sync::Mutex<()>,
+    pub image_slots: Semaphore,
+    pub status: Mutex<Status>,
+    /// 收到值后以该退出码结束
+    pub exit: watch::Sender<Option<i32>>,
+    /// 确认后多少秒内可以撤销
+    pub undo_seconds: i64,
+}
+
+/// 密码已通过，等待两步验证码
+pub struct PendingLogin {
+    pub endpoint: fnos::Endpoint,
+    pub access_token: String,
+    pub at: i64,
+}
+
+#[derive(Clone, Default, Serialize)]
+pub struct Status {
+    /// disconnected / syncing / no_albums / paused / waiting / references / ranking / scanning / idle
+    pub phase: &'static str,
+    pub error: Option<String>,
+}
+
+impl App {
+    pub async fn open(data: PathBuf, manifest: Option<&Manifest>, updater: Updater) -> Result<Self> {
+        std::fs::create_dir_all(data.join("backups"))?;
+        let db = Db::open(&data.join("app.db"))?;
+        let model = manifest.and_then(|m| m.models.get(recognize::MODEL_FEATURE).cloned());
+        db.tx(move |c| {
+            writer::recover(c)?;
+            if db::get::<String>(c, "device_id")?.is_none() {
+                db::set(c, "device_id", &bundle::hex(&rand::random::<[u8; 16]>()))?;
+            }
+            // 换了特征模型，旧特征不能与新特征比较，需要全部重新识别
+            if let Some(model) = model {
+                let old: Option<String> = db::get(c, "feature_model")?;
+                if old.is_some_and(|o| o != model) {
+                    c.execute_batch("DELETE FROM people; DELETE FROM proposals; UPDATE photos SET scan='pending', attempts=0, tier=NULL;")?;
+                }
+                db::set(c, "feature_model", &model)?;
+            }
+            Ok(())
+        }).await?;
+        Ok(Self {
+            nas: Nas::open(data.join("session.json")),
+            db, data, updater,
+            limiter: Mutex::default(), pending_login: Mutex::default(),
+            wake: Notify::new(), sync_now: false.into(), force: false.into(), refs_dirty: true.into(), learned_at: 0.into(),
+            nas_busy: Default::default(), image_slots: Semaphore::new(8),
+            status: Mutex::default(), exit: watch::Sender::new(None), undo_seconds: 30,
+        })
+    }
+
+    pub fn phase(&self, phase: &'static str) {
+        self.status.lock().unwrap().phase = phase;
+    }
+
+    /// 记录到容器日志和网页的“记录”里。
+    pub async fn event(&self, level: &'static str, message: impl Into<String>) {
+        let message = message.into();
+        println!("[{level}] {message}");
+        let _ = self.db.call(move |c| Ok(c.execute("INSERT INTO events (at, level, message) VALUES (?,?,?)", (db::now(), level, message))?)).await;
+    }
+}

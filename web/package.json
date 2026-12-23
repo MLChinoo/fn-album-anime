@@ -1,0 +1,21 @@
+{
+  "name": "fn-album-anime-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "check": "vue-tsc --noEmit",
+    "build": "vite build && node compress.mjs"
+  },
+  "dependencies": {
+    "naive-ui": "^2.45.3",
+    "vue": "^3.5.48"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.5",
+    "vue-tsc": "^3.4.4"
+  }
+}

@@ -1,0 +1,31 @@
+name: 测试
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models
+          key: models-${{ hashFiles('scripts/fetch-models.sh') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cargo-home
+            target
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+      - run: scripts/fetch-models.sh
+      - name: 网页
+        run: npm ci --no-audit --no-fund && npm run check && npm run build
+        working-directory: web
+      - name: 后端
+        env: { ORT_DYLIB_PATH: /work/models/libonnxruntime.so, MODEL_DIR: /work/models }
+        run: scripts/cargo.sh test --workspace --locked --features launcher/test-keys

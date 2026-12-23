@@ -1,0 +1,69 @@
+// 与后端接口一一对应的类型和请求函数
+
+export interface NasStatus { state: 'none' | 'ok' | 'expired'; url: string | null; cert_sha256: string | null }
+export interface State {
+  version: string
+  has_password: boolean
+  logged_in: boolean
+  nas?: NasStatus
+  enabled_albums?: number
+}
+export interface Group { album_id: number; name: string; count: number }
+export interface Summary { high: number; maybe: number; unknown: number; groups: Group[] }
+export interface GroupPhoto { id: number; name: string; taken: string; distance: number; others: string | null }
+export interface Candidate { album_id: number; name: string; distance: number }
+export interface Person { bbox: { x0: number; y0: number; x1: number; y1: number }; candidates: Candidate[] }
+export interface Photo { id: number; name: string; taken: string; people: Person[]; proposals: number[]; accepted: string[] }
+export interface Album {
+  id: number; name: string; photo_count: number; enabled: boolean
+  references: number; small: boolean; cover: number | null
+}
+export interface Tasks {
+  phase: string; error: string | null; paused: boolean; last_sync: number | null
+  unsorted: number; pending: number; references_pending: number; failed: number
+  writes_queued: number; writes_failed: number; writes_stopped: string | null
+}
+export interface Write { id: number; photo_id: number; album: string | null; state: 'queued' | 'writing' | 'done' | 'failed'; error: string | null; at: number }
+export interface Event { at: number; level: string; message: string }
+export interface Settings {
+  high: number; maybe: number; min_area: number; references: number; small_album: number
+  scan_hours: number; window: [string, string] | null; threads: number; skip_camera: boolean; paused: boolean
+  proxy: string; mirror: string
+}
+export interface Update {
+  current: string; configured: boolean; rollback: string | null; last_failure: unknown
+  state: {
+    available: { version: string; notes: string; needs_image: boolean } | null
+    checked_at: number | null; check_error: string | null
+    installing: boolean; progress: [number, number]; install_error: string | null
+  }
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message) }
+}
+
+let onUnauthorized = () => {}
+export function whenUnauthorized(f: () => void) { onUnauthorized = f }
+
+export async function api<T = unknown>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<T> {
+  const raw = body instanceof Blob
+  let r: Response
+  try {
+    r = await fetch(`/api${path}`, {
+      method,
+      headers: body === undefined || raw ? {} : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
+    })
+  } catch {
+    throw new ApiError(0, '连不上服务，请检查网络或稍后再试')
+  }
+  const text = await r.text()
+  if (r.ok) return JSON.parse(text) as T
+  if (r.status === 401) onUnauthorized()
+  let message = `请求失败（${r.status}）`
+  try { message = JSON.parse(text).error ?? message } catch { /* 不是 JSON，用默认提示 */ }
+  throw new ApiError(r.status, message)
+}
+
+export const image = (id: number, size: 's' | 'm') => `/api/photos/${id}/${size}`

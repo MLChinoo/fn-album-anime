@@ -1,0 +1,100 @@
+use anyhow::{Result, ensure};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+
+use crate::db;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// 距离不超过它：高把握，可以整组确认
+    pub high: f32,
+    /// 距离不超过它：需要逐张确认；更远视为未识别
+    pub maybe: f32,
+    /// 人物至少占画面多大比例才参与识别
+    pub min_area: f32,
+    /// 每个角色建参考库时使用的单人图数量
+    pub references: u32,
+    /// 照片少于这个数的相册，不进入整组确认
+    pub small_album: u32,
+    pub scan_hours: u32,
+    /// 只在这段时间识别，如 ("23:00", "07:00")
+    pub window: Option<(String, String)>,
+    pub threads: u32,
+    /// 跳过 HEIC 和相机 RAW（基本都是实拍照片）
+    pub skip_camera: bool,
+    pub paused: bool,
+    /// 下载更新用的代理，如 http://10.0.0.2:7890
+    pub proxy: String,
+    /// GitHub 镜像前缀，拼在完整下载地址之前
+    pub mirror: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            high: 0.12, maybe: 0.178, min_area: 0.05, references: 20, small_album: 7, scan_hours: 6,
+            window: None, threads: 2, skip_camera: true, paused: false, proxy: String::new(), mirror: String::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(c: &Connection) -> Result<Self> {
+        Ok(db::get(c, "settings")?.unwrap_or_default())
+    }
+
+    pub fn save(&self, c: &Connection) -> Result<()> {
+        db::set(c, "settings", self)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(0.0 < self.high && self.high <= self.maybe && self.maybe <= 0.3, "阈值应满足 0 < 高把握 ≤ 待确认 ≤ 0.3");
+        ensure!((0.0..=0.5).contains(&self.min_area), "人物最小面积应在 0–50% 之间");
+        ensure!((3..=60).contains(&self.references), "参考图数量应在 3–60 之间");
+        ensure!((1..=168).contains(&self.scan_hours), "扫描间隔应在 1–168 小时之间");
+        ensure!((1..=8).contains(&self.threads), "线程数应在 1–8 之间");
+        if let Some((a, b)) = &self.window {
+            ensure!(is_time(a) && is_time(b) && a != b, "运行时段格式应为 23:00，且起止不同");
+        }
+        for (name, url) in [("代理", &self.proxy), ("镜像", &self.mirror)] {
+            ensure!(url.is_empty() || ["http://", "https://", "socks5://"].iter().any(|p| url.starts_with(p)), "{name}地址无效");
+        }
+        Ok(())
+    }
+
+    /// `now` 是本地时间 HH:MM；时段可以跨过午夜。
+    pub fn in_window(&self, now: &str) -> bool {
+        match &self.window {
+            None => true,
+            Some((a, b)) if a < b => a.as_str() <= now && now < b.as_str(),
+            Some((a, b)) => a.as_str() <= now || now < b.as_str(),
+        }
+    }
+}
+
+fn is_time(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 5 && b[2] == b':' && s[..2].parse::<u8>().is_ok_and(|h| h < 24) && s[3..].parse::<u8>().is_ok_and(|m| m < 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_can_cross_midnight() {
+        let at = |a: &str, b: &str, now: &str| Settings { window: Some((a.into(), b.into())), ..Default::default() }.in_window(now);
+        assert!(at("23:00", "07:00", "23:00") && at("23:00", "07:00", "02:30") && !at("23:00", "07:00", "07:00"));
+        assert!(at("09:00", "18:00", "12:00") && !at("09:00", "18:00", "18:00"));
+    }
+
+    #[test]
+    fn rejects_nonsense() {
+        assert!(Settings::default().validate().is_ok());
+        assert!(Settings { high: 0.2, ..Default::default() }.validate().is_err());
+        assert!(Settings { high: f32::NAN, ..Default::default() }.validate().is_err());
+        assert!(Settings { window: Some(("24:00".into(), "07:00".into())), ..Default::default() }.validate().is_err());
+        assert!(Settings { window: Some(("é:00".into(), "07:00".into())), ..Default::default() }.validate().is_err());
+    }
+}

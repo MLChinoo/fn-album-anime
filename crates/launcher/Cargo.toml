@@ -1,0 +1,24 @@
+[package]
+name = "launcher"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+bundle = { version = "0.1.0", path = "../bundle" }
+nix = { version = "0.32.0", features = ["process", "signal", "user", "fs"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+signal-hook = "0.4.6"
+
+[dev-dependencies]
+ed25519-dalek = "3.0.0"
+tempfile = "3.27.0"
+
+[features]
+# 仅供端到端测试：从环境变量读取公钥。发布的镜像绝不能启用。
+test-keys = []
+
+[[test]]
+name = "e2e"
+required-features = ["test-keys"]

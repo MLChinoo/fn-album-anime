@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/bundle", "crates/fnos", "crates/launcher", "crates/recognize", "crates/server"]
+
+[workspace.package]
+version = "0.1.2"
+edition = "2024"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# 开发时也优化第三方库，否则图片缩放等测试极慢
+[profile.dev.package."*"]
+opt-level = 3

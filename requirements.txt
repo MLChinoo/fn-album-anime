@@ -1,0 +1,8 @@
+httpx
+websockets
+cryptography
+numpy
+pillow
+onnxruntime
+dghs-imgutils
+pytest

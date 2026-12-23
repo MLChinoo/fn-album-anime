@@ -1,0 +1,99 @@
+import { useMessage, type MessageReactive } from 'naive-ui'
+import { onUnmounted, reactive, ref } from 'vue'
+import { api, ApiError, whenUnauthorized, type State, type Summary, type Tasks } from './api'
+
+export const store = reactive({
+  state: null as State | null,
+  offline: false,
+  summary: null as Summary | null,
+  tasks: null as Tasks | null,
+})
+
+export async function refreshState() {
+  try {
+    const s = await api<State>('GET', '/state')
+    // 更新或退回版本后，载入新版网页
+    if (store.state && store.state.version !== s.version) location.reload()
+    store.state = s
+    store.offline = false
+  } catch (e) {
+    store.offline = e instanceof ApiError && (e.status === 0 || e.status >= 500)
+  }
+}
+whenUnauthorized(() => void refreshState())
+
+export async function refreshSummary() { store.summary = await api<Summary>('GET', '/review') }
+export async function refreshTasks() { store.tasks = await api<Tasks>('GET', '/tasks') }
+
+/** 立即执行一次，之后每隔一段时间重复；页面不可见时暂停，离开时停止。 */
+export function usePoll(f: () => Promise<unknown>, seconds: number) {
+  let timer = 0
+  let stopped = false
+  const run = async () => {
+    clearTimeout(timer)
+    if (!document.hidden) await f().catch(() => {}) // 断线由顶部横幅提示
+    if (!stopped) timer = window.setTimeout(run, seconds * 1000)
+  }
+  const visible = () => { if (!document.hidden) void run() }
+  document.addEventListener('visibilitychange', visible)
+  onUnmounted(() => { stopped = true; clearTimeout(timer); document.removeEventListener('visibilitychange', visible) })
+  void run()
+  return run
+}
+
+/** 执行用户操作：防止重复点击，出错时提示。失败返回 undefined。 */
+export function useRun() {
+  const message = useMessage()
+  const busy = ref(false)
+  let failure: MessageReactive | undefined
+  async function run<T>(f: () => Promise<T>, success?: string): Promise<T | undefined> {
+    if (busy.value) return
+    busy.value = true
+    failure?.destroy() // 重试时收起上一次的错误
+    failure = undefined
+    try {
+      const r = await f()
+      if (success) message.success(success)
+      return r
+    } catch (e) {
+      failure = message.error(e instanceof Error ? e.message : String(e), { duration: 6000, closable: true })
+    } finally {
+      busy.value = false
+    }
+  }
+  return { run, busy }
+}
+
+// ---- 撤销 ----
+
+export interface Undo { batch: number; text: string; until: number; restore: () => void }
+/** 仍可撤销的操作，最近的在最后 */
+export const undos = ref<Undo[]>([])
+
+export function offerUndo(batch: number, text: string, seconds: number, restore: () => void) {
+  undos.value.push({ batch, text, until: Date.now() + seconds * 1000, restore })
+}
+
+// ---- 页面切换 ----
+
+const pages = ['review', 'albums', 'tasks', 'settings'] as const
+export type Page = (typeof pages)[number]
+const read = (): Page => pages.find((p) => location.hash === `#/${p}`) ?? 'review'
+export const page = ref<Page>(read())
+addEventListener('hashchange', () => { page.value = read() })
+
+// ---- 显示格式 ----
+
+export const time = (s: number) => new Date(s * 1000).toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+/** 飞牛给的拍摄时间形如 2026:12:13 19:43:04 */
+export const taken = (s: string) => s.slice(0, 16).replace(/^(\d+):(\d+):/, '$1-$2-')
+export const num = (n: number) => n.toLocaleString('zh-CN')
+
+export const phases: Record<string, string> = {
+  disconnected: '未连接飞牛', syncing: '正在同步图库', references: '正在建立参考库', ranking: '正在重新比对',
+  scanning: '正在识别', idle: '全部识别完成', paused: '已暂停', waiting: '等待运行时段', no_albums: '还没有选择角色相册',
+}
+export const phaseText = (t: Tasks | null) => (t && phases[t.phase]) || '正在启动'
+/** 快捷键不应打断输入 */
+export const typing = (e: KeyboardEvent) => e.ctrlKey || e.metaKey || e.altKey || e.isComposing
+  || (e.target instanceof HTMLElement && !!e.target.closest('input, textarea, [contenteditable], .n-base-selection'))

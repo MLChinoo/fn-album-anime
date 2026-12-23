@@ -1,0 +1,19 @@
+services:
+  fn-album-anime:
+    image: fn-album-anime:latest
+    pull_policy: never # 镜像由 docker load 导入
+    container_name: fn-album-anime
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      # 数据文件归这个用户所有；在 NAS 上运行 id 查看
+      PUID: 1000
+      PGID: 1001
+    volumes:
+      - ./data:/data
+    # 识别时约用 500 MB，留出余量；给 NAS 的其他服务留一个核
+    mem_limit: 1500m
+    cpus: 3
+    logging:
+      options: { max-size: 10m, max-file: "3" }

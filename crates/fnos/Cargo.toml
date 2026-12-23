@@ -1,0 +1,26 @@
+[package]
+name = "fnos"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aes = "0.9.4"
+base64 = "0.23.1"
+cbc = { version = "0.2.1", features = ["alloc"] }
+futures-util = "0.3.34"
+hmac = "0.13.0"
+md-5 = "0.11.0"
+percent-encoding = "2.3.2"
+rand = "0.10.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }
+rsa = { version = "0.10.0", features = ["pkcs1v15"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "__rustls-tls"] }
+
+[dev-dependencies]
+axum = { version = "0.8.9", features = ["ws"] }

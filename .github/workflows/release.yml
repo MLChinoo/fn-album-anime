@@ -1,0 +1,41 @@
+# 推送标签 v1.2.3 时：测试 → 构建 → 签名 → 发布。
+# 签名私钥放在名为 release 的环境里（SIGNING_KEY），只有签名这一步能读到。
+name: 发布
+on:
+  push: { tags: ["v*"] }
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: 核对版本号
+        run: |
+          grep -qx "version = \"${TAG#v}\"" Cargo.toml || { echo "标签与 Cargo.toml 的版本不一致"; exit 1; }
+          scripts/release-notes.sh "${TAG#v}" > notes.md
+      - run: scripts/fetch-models.sh
+      - name: 构建
+        env: { DOCKER_BUILDKIT: "1", REPO: "${{ github.repository }}" }
+        run: |
+          docker build -f docker/Dockerfile --build-arg UPDATE_REPO="$REPO" --target release -o out .
+          docker build -f docker/Dockerfile --build-arg UPDATE_REPO="$REPO" -t fn-album-anime:latest -t "fn-album-anime:${TAG#v}" .
+      - name: 签名
+        env: { SIGNING_KEY: "${{ secrets.SIGNING_KEY }}" }
+        run: |
+          [ -n "$SIGNING_KEY" ] || { echo "没有配置 SIGNING_KEY"; exit 1; }
+          RELEASE_NOTES=$(cat notes.md) out/pack out/bundle out/models
+      - run: scripts/release-assets.sh
+      - name: 发布
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md assets/*
