@@ -47,7 +47,8 @@ const photo = computed(() => items.value[index.value] as Photo | undefined)
 const chosen = ref<number[]>([])
 const size = ref<[number, number] | null>(null)
 watch(() => photo.value?.id, () => {
-  chosen.value = [...(photo.value?.proposals ?? [])]
+  // 刚被用户质疑过的，不替他选，免得顺手回车就加入了
+  chosen.value = photo.value?.moved_from ? [] : [...(photo.value?.proposals ?? [])]
   size.value = null
   if (items.value.length - index.value < 10) void fetchMore()
   const next = items.value[index.value + 1]
@@ -173,6 +174,7 @@ onUnmounted(() => { removeEventListener('keydown', key); seen.disconnect() })
         <NButton size="small" :disabled="index === 0" aria-label="上一张" @click="go(-1)">‹</NButton>
         <NButton size="small" :disabled="index >= items.length - 1" aria-label="下一张" @click="go(1)">›</NButton>
       </div>
+      <p v-if="photo.moved_from" class="moved small">从「{{ photo.moved_from }}」移来，请选择正确的角色</p>
       <p v-if="photo.accepted.length" class="small">已确认：{{ photo.accepted.join('、') }}</p>
       <div v-for="(p, i) in people" :key="i" class="person">
         <h3 v-if="people.length > 1" class="small muted">人物 {{ i + 1 }}</h3>
@@ -208,6 +210,7 @@ figure text { fill: #fff; font-weight: 600; text-anchor: middle; dominant-baseli
 .head { flex-wrap: nowrap; }
 .info { min-width: 0; }
 .file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moved { padding: 7px 12px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); }
 .person { display: grid; gap: 6px; }
 .candidate { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .candidate:hover { border-color: var(--accent); }

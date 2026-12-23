@@ -6,7 +6,7 @@ import { num, store } from '../store'
 
 type Tab = 'high' | 'maybe' | 'unknown'
 const tabs: { id: Tab; name: string; hint: string }[] = [
-  { id: 'high', name: '高把握', hint: '按角色分组，剔除认错的，其余一起加入' },
+  { id: 'high', name: '高把握', hint: '按角色分组，拿不准的移到待确认，其余一起加入' },
   { id: 'maybe', name: '待确认', hint: '不太确定，逐张选择角色' },
   { id: 'unknown', name: '未识别', hint: '和现有角色都不像' },
 ]

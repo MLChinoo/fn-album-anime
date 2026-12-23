@@ -12,19 +12,19 @@ const album = ref<number | null>(null)
 const group = computed(() => groups.value.find((g) => g.album_id === album.value))
 const photos = ref<GroupPhoto[]>([])
 const loading = ref(false)
-const excluded = reactive(new Set<number>())
+const moved = reactive(new Set<number>())
 const zoom = ref<number | null>(null)
 const wall = ref<HTMLElement>()
 const { run, busy } = useRun()
 const { run: load } = useRun()
-const accepted = computed(() => photos.value.length - excluded.size)
+const accepted = computed(() => photos.value.length - moved.size)
 
 let wanted = 0
 async function open(id: number) {
   const ticket = ++wanted
   album.value = id
   photos.value = []
-  excluded.clear()
+  moved.clear()
   loading.value = true
   try {
     const list = await api<GroupPhoto[]>('GET', `/review/group/${id}?limit=${BATCH}`)
@@ -44,17 +44,17 @@ watch(groups, (now, before) => {
   else album.value = null
 }, { immediate: true })
 
-const toggle = (id: number) => { if (!excluded.delete(id)) excluded.add(id) }
+const toggle = (id: number) => { if (!moved.delete(id)) moved.add(id) }
 
 const confirm = () => run(async () => {
   const g = group.value
   if (!g || !photos.value.length) return
-  const accept = photos.value.filter((p) => !excluded.has(p.id)).map((p) => p.id)
-  const r = await api<{ batch: number; accepted: number; undo_seconds: number }>('POST', `/review/group/${g.album_id}`, { accept, reject: [...excluded] })
-  const text = r.accepted ? `${r.accepted} 张将加入「${g.name}」` : `已标记为不是「${g.name}」`
+  const accept = photos.value.filter((p) => !moved.has(p.id)).map((p) => p.id)
+  const r = await api<{ batch: number; accepted: number; held: number; undo_seconds: number }>('POST', `/review/group/${g.album_id}`, { accept, hold: [...moved] })
+  const text = [r.accepted && `${r.accepted} 张将加入「${g.name}」`, r.held && `${r.held} 张已移到待确认`].filter(Boolean).join('，') || '这些照片已经处理过了'
   offerUndo(r.batch, text, r.undo_seconds, () => void show(g.album_id))
   photos.value = []
-  excluded.clear()
+  moved.clear()
   const at = groups.value.findIndex((x) => x.album_id === g.album_id)
   await refreshSummary()
   const left = groups.value
@@ -116,19 +116,19 @@ const options = computed(() => groups.value.map((g) => ({ value: g.album_id, lab
         <h1 class="title">{{ group?.name }}</h1>
         <p class="muted small grow note">
           <template v-if="photos.length">
-            {{ group && group.count > photos.length ? `共 ${num(group.count)} 张，先显示最像的 ${photos.length} 张。` : '' }}点一下剔除认错的照片。<template v-if="excluded.size">剔除的 {{ excluded.size }} 张以后不再推荐给「{{ group?.name }}」。</template>
+            {{ group && group.count > photos.length ? `共 ${num(group.count)} 张，先显示最像的 ${photos.length} 张。` : '' }}拿不准或认错的，点一下移到待确认。
           </template>
         </p>
         <NButton type="primary" class="go" :disabled="!photos.length" :loading="busy" @click="confirm">
-          {{ accepted || !photos.length ? `加入 ${accepted} 张` : '全部不是' }}
+          {{ !moved.size ? `加入 ${accepted} 张` : accepted ? `加入 ${accepted} 张，移走 ${moved.size} 张` : `${moved.size} 张移到待确认` }}
         </NButton>
       </div>
       <div v-if="loading" class="empty"><NSpin /></div>
       <ul v-else ref="wall" class="wall">
-        <li v-for="p in photos" :key="p.id" :class="{ out: excluded.has(p.id) }">
-          <button class="plain pick" :aria-pressed="!excluded.has(p.id)" :aria-label="`${p.name}，${excluded.has(p.id) ? '已剔除' : '将加入'}`" @click="toggle(p.id)">
+        <li v-for="p in photos" :key="p.id" :class="{ out: moved.has(p.id) }">
+          <button class="plain pick" :aria-pressed="!moved.has(p.id)" :aria-label="`${p.name}，${moved.has(p.id) ? '将移到待确认' : '将加入'}`" @click="toggle(p.id)">
             <Thumb :id="p.id" alt="" />
-            <span v-if="excluded.has(p.id)" class="mark">已剔除</span>
+            <span v-if="moved.has(p.id)" class="mark">移到待确认</span>
           </button>
           <button class="plain look" :aria-label="`放大 ${p.name}`" tabindex="-1" @click="zoom = p.id">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2H14v4.500M14 2 9 7M6.500 14H2V9.500M2 14l5-5" /></svg>
@@ -137,14 +137,14 @@ const options = computed(() => groups.value.map((g) => ({ value: g.album_id, lab
         </li>
       </ul>
       <p v-if="photos.length" class="keys muted small help">
-        <kbd>方向键</kbd> 移动　<kbd>空格</kbd> 剔除 / 恢复　<kbd>F</kbd> 放大　<kbd>J</kbd> <kbd>K</kbd> 换角色　<kbd>Shift</kbd> <kbd>Enter</kbd> 加入
+        <kbd>方向键</kbd> 移动　<kbd>空格</kbd> 移到待确认 / 恢复　<kbd>F</kbd> 放大　<kbd>J</kbd> <kbd>K</kbd> 换角色　<kbd>Shift</kbd> <kbd>Enter</kbd> 提交
       </p>
     </section>
   </div>
   <Lightbox v-if="zoomed >= 0" :id="photos[zoomed].id" :name="photos[zoomed].name" :taken="photos[zoomed].taken" :first="zoomed === 0"
     :last="zoomed === photos.length - 1" @close="closeZoom" @move="zoom = photos[zoomed + $event].id" @toggle="toggle(photos[zoomed].id)">
-    <NButton size="small" :type="excluded.has(photos[zoomed].id) ? 'primary' : 'error'" @click="toggle(photos[zoomed].id)">
-      {{ excluded.has(photos[zoomed].id) ? '恢复' : '剔除' }}
+    <NButton size="small" :type="moved.has(photos[zoomed].id) ? 'primary' : 'default'" @click="toggle(photos[zoomed].id)">
+      {{ moved.has(photos[zoomed].id) ? '恢复' : '移到待确认' }}
     </NButton>
   </Lightbox>
 </template>
@@ -165,7 +165,7 @@ section { padding: 0 20px 90px 8px; }
 .wall li:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pick { width: 100%; height: 100%; display: block; }
 .out :deep(img) { opacity: .28; filter: grayscale(1); }
-.mark { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 600; }
+.mark { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 600; text-align: center; }
 .look { position: absolute; z-index: 1; bottom: 5px; right: 5px; width: 32px; height: 32px; border-radius: 7px; background: rgb(14 16 19 / .55); display: grid; place-items: center; }
 .look:hover { background: rgb(14 16 19 / .85); }
 .look svg { width: 15px; fill: none; stroke: #fff; stroke-width: 1.600; stroke-linecap: round; stroke-linejoin: round; }

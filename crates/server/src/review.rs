@@ -30,12 +30,14 @@ pub fn group(c: &Connection, album: i64, offset: u32, limit: u32) -> Result<Vec<
         })))?.collect::<Result<_, _>>()?)
 }
 
-/// 逐张审核用的列表，带人物位置和候选角色
+/// 逐张审核用的列表，带人物位置和候选角色。从高把握移来的排在最前
 pub fn list(c: &Connection, tier: &str, offset: u32, limit: u32) -> Result<Vec<Value>> {
     let s = Settings::load(c)?;
-    let photos: Vec<(i64, String, String)> = c.prepare("SELECT id, name, taken FROM photos WHERE tier=? ORDER BY taken DESC, id DESC LIMIT ? OFFSET ?")?
-        .query_map(params![tier, limit, offset], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
-    photos.into_iter().map(|(id, name, taken)| {
+    let photos: Vec<(i64, String, String, Option<String>)> = c.prepare("SELECT p.id, p.name, p.taken, iif(h.batch IS NULL, NULL, ifnull(a.name, '已删除的相册'))
+        FROM photos p LEFT JOIN held h ON h.photo_id=p.id LEFT JOIN albums a ON a.id=h.album_id
+        WHERE p.tier=? ORDER BY h.batch DESC NULLS LAST, p.taken DESC, p.id DESC LIMIT ? OFFSET ?")?
+        .query_map(params![tier, limit, offset], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+    photos.into_iter().map(|(id, name, taken, moved_from)| {
         let people: Vec<(i64, String)> = c.prepare_cached("SELECT id, bbox FROM people WHERE photo_id=? AND area>=? ORDER BY area DESC")?
             .query_map(params![id, s.min_area], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
         let people: Vec<Value> = people.into_iter().map(|(person, bbox)| {
@@ -49,7 +51,7 @@ pub fn list(c: &Connection, tier: &str, offset: u32, limit: u32) -> Result<Vec<V
             .query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
         let accepted: Vec<String> = c.prepare_cached("SELECT a.name FROM decisions d JOIN albums a ON a.id=d.album_id WHERE d.photo_id=? AND d.accepted=1")?
             .query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        Ok(json!({"id": id, "name": name, "taken": taken, "people": people, "proposals": proposals, "accepted": accepted}))
+        Ok(json!({"id": id, "name": name, "taken": taken, "people": people, "proposals": proposals, "accepted": accepted, "moved_from": moved_from}))
     }).collect()
 }
 
@@ -75,21 +77,27 @@ fn exists(c: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<bool> {
     Ok(c.prepare_cached(sql)?.exists(p)?)
 }
 
-/// 整组确认：`accept` 加入该相册，`reject` 不是这个角色。返回撤销用的批次号和实际生效的数量。
-pub fn decide_group(c: &Connection, album: i64, accept: &[i64], reject: &[i64]) -> Result<(i64, usize)> {
+/// 整组确认：`accept` 加入该相册，`hold` 移到待确认、由用户逐张处理。返回撤销用的批次号和两者实际生效的数量。
+pub fn decide_group(c: &Connection, album: i64, accept: &[i64], hold: &[i64]) -> Result<(i64, usize, usize)> {
     let (s, batch) = (Settings::load(c)?, next_batch(c)?);
-    let mut accepted = 0;
-    for (ids, yes) in [(accept, true), (reject, false)] {
-        for &photo in ids {
-            // 页面打开后建议可能已变化，只处理用户当时看到且仍然有效的
-            if exists(c, "SELECT 1 FROM proposals WHERE photo_id=? AND album_id=?", [photo, album])? {
-                decide(c, photo, album, yes, batch)?;
-                derive(c, photo, &s)?;
-                accepted += usize::from(yes);
-            }
+    // 页面打开后建议可能已变化，只处理用户当时看到且仍然有效的
+    let valid = |photo: i64| exists(c, "SELECT 1 FROM proposals r JOIN photos p ON p.id=r.photo_id AND p.tier='high' WHERE r.photo_id=? AND r.album_id=?", [photo, album]);
+    let (mut accepted, mut held) = (0, 0);
+    for &photo in accept {
+        if valid(photo)? {
+            decide(c, photo, album, true, batch)?;
+            derive(c, photo, &s)?;
+            accepted += 1;
         }
     }
-    Ok((batch, accepted))
+    for &photo in hold {
+        if valid(photo)? {
+            c.prepare_cached("INSERT OR REPLACE INTO held VALUES (?,?,?)")?.execute([photo, album, batch])?;
+            derive(c, photo, &s)?;
+            held += 1;
+        }
+    }
+    Ok((batch, accepted, held))
 }
 
 /// 逐张确认：用户给出这张图的全部角色，此后不再询问。
@@ -134,7 +142,8 @@ pub fn mark(c: &Connection, photos: &[i64], as_: &str) -> Result<i64> {
 
 /// 撤销一次操作中尚未写入飞牛的部分。返回（已撤销照片数，已写入而无法撤销的数量）。
 pub fn undo(c: &Connection, batch: i64) -> Result<(usize, usize)> {
-    let photos: Vec<i64> = c.prepare("SELECT photo_id FROM decisions WHERE batch=?1 UNION SELECT id FROM photos WHERE verdict_batch=?1")?
+    let photos: Vec<i64> = c.prepare("SELECT photo_id FROM decisions WHERE batch=?1 UNION SELECT id FROM photos WHERE verdict_batch=?1
+            UNION SELECT photo_id FROM held WHERE batch=?1")?
         .query_map([batch], |r| r.get(0))?.collect::<Result<_, _>>()?;
     let s = Settings::load(c)?;
     let (mut undone, mut kept) = (0, 0);
@@ -147,6 +156,7 @@ pub fn undo(c: &Connection, batch: i64) -> Result<(usize, usize)> {
         }
         c.execute("DELETE FROM writes WHERE photo_id=? AND batch=?", [p, batch])?;
         c.execute("DELETE FROM decisions WHERE photo_id=? AND batch=?", [p, batch])?;
+        c.execute("DELETE FROM held WHERE photo_id=? AND batch=?", [p, batch])?;
         c.execute("UPDATE photos SET verdict=NULL, verdict_batch=NULL WHERE id=? AND verdict_batch=?", [p, batch])?;
         derive(c, p, &s)?;
         undone += 1;

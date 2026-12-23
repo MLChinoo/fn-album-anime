@@ -219,6 +219,10 @@ pub fn derive(c: &Connection, photo: i64, s: &Settings) -> Result<()> {
             (false, _) if decided.values().any(|&accepted| accepted) => None,
             (false, _) => Some("unknown"),
         };
+        // 用户要求单独看的，一直留在待确认，直到处理完
+        if c.prepare_cached("SELECT 1 FROM held WHERE photo_id=?")?.exists([photo])? {
+            tier = Some("maybe");
+        }
     }
     c.prepare_cached("UPDATE photos SET tier=? WHERE id=?")?.execute(params![tier, photo])?;
     Ok(())

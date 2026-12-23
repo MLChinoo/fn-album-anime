@@ -237,8 +237,8 @@ impl World {
         self.nas.lock().unwrap().writes.clone()
     }
 
-    async fn group(&self, album: i64, accept: &'static [i64], reject: &'static [i64]) -> i64 {
-        self.app.db.tx(move |c| crate::review::decide_group(c, album, accept, reject)).await.unwrap().0
+    async fn group(&self, album: i64, accept: &'static [i64], hold: &'static [i64]) -> i64 {
+        self.app.db.tx(move |c| crate::review::decide_group(c, album, accept, hold)).await.unwrap().0
     }
 
     async fn photo(&self, photo: i64, albums: &'static [i64]) -> Option<i64> {
@@ -291,33 +291,69 @@ async fn confirm_group_writes_once_and_verifies() {
     let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.06"), (3, "1:0.07"), (6, "1:0.05 2:0.06")]).await;
     w.scan().await;
     w.group(1, &[1, 2, 6, 6, 999], &[3]).await; // 重复和不存在的照片应被忽略
-    assert_eq!(w.tiers().await, "3=unknown 6=high");
+    assert_eq!(w.tiers().await, "3=maybe 6=high");
     w.write_all().await;
     assert_eq!(w.written(), [(1, vec![1, 2, 6])]);
-    assert_eq!(w.proposals().await, "6>2", "多人图的另一个角色仍等待确认");
+    assert_eq!(w.proposals().await, "3>1 6>2", "多人图的另一个角色仍等待确认");
     w.group(2, &[6], &[]).await;
     w.group(2, &[6], &[]).await; // 重复提交
     w.write_all().await;
     // 同步后，由本程序写入的照片不会再冒出来
     w.sync().await;
     assert_eq!(w.written(), [(1, vec![1, 2, 6]), (2, vec![6])]);
-    assert_eq!((w.tiers().await, w.proposals().await), ("3=unknown".into(), String::new()));
+    assert_eq!((w.tiers().await, w.proposals().await), ("3=maybe".into(), "3>1".into()));
 }
 
-async fn rejecting_offers_the_next_candidate() {
-    // 与角色 1、2 都相近：否定 1 之后应建议 2
+async fn held_photos_wait_for_individual_review() {
+    // 4 画了两个角色；5 本来就是待确认，日期最新
+    let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.05"), (3, "1:0.05"), (4, "1:0.05 2:0.06"), (5, "2:0.15")]).await;
+    w.scan().await;
+    let list = async |w: &World| {
+        let l = w.app.db.call(|c| crate::review::list(c, "maybe", 0, 60)).await.unwrap();
+        l.iter().map(|p| format!("{}<{}", p["id"], p["moved_from"].as_str().unwrap_or("-"))).collect::<Vec<_>>().join(" ")
+    };
+    let batch = w.group(1, &[1], &[2, 4, 999]).await;
+    assert_eq!(w.tiers().await, "2=maybe 3=high 4=maybe 5=maybe");
+    assert_eq!(list(&w).await, "4<角色1 2<角色1 5<-", "移来的排在最前");
+    assert_eq!(w.proposals().await, "2>1 3>1 4>1 4>2 5>2", "原来的角色仍是候选");
+    // 已移走的，不能再被旧页面整组确认；多人图也不会留在另一个角色的分组里
+    w.group(1, &[2, 4], &[]).await;
+    w.group(2, &[4], &[]).await;
+    assert!(w.app.db.call(|c| crate::review::group(c, 2, 0, 60)).await.unwrap().is_empty());
+    // 重新同步、重新推导后仍留在待确认
+    w.sync().await;
+    w.app.db.tx(|c| crate::suggest::derive_all(c, &Settings::load(c)?)).await.unwrap();
+    assert_eq!(w.tiers().await, "2=maybe 3=high 4=maybe 5=maybe");
+
+    // 一起撤销：加入的和移走的都恢复
+    assert_eq!(w.app.db.tx(move |c| crate::review::undo(c, batch)).await.unwrap(), (4 - 1, 0));
+    assert_eq!(w.tiers().await, "1=high 2=high 3=high 4=high 5=maybe");
+
+    // 看过之后：可以选回原来的角色，也可以换成别的，此时才记下“不是原来那个”
+    w.group(1, &[], &[2, 4]).await;
+    let back = w.photo(2, &[1]).await.unwrap();
+    w.photo(4, &[2]).await.unwrap();
+    assert_eq!(w.text("SELECT photo_id||':'||album_id||'='||accepted AS x FROM decisions ORDER BY 1").await, "2:1=1 4:1=0 4:2=1");
+    // 撤销逐张确认后，回到待确认而不是高把握
+    w.app.db.tx(move |c| crate::review::undo(c, back)).await.unwrap();
+    assert_eq!(w.tiers().await, "1=high 2=maybe 3=high 5=maybe");
+    w.photo(2, &[9]).await.unwrap();
+    w.write_all().await;
+    assert_eq!(w.written(), [(2, vec![4]), (9, vec![2])]);
+    w.sync().await;
+    assert_eq!(w.tiers().await, "1=high 3=high 5=maybe");
+}
+
+async fn old_databases_gain_the_new_table() {
     let mut w = World::new(&[(1, "1:0.05")]).await;
     w.scan().await;
-    w.sql("UPDATE candidates SET distance=0.1 WHERE album_id=2").await;
-    w.group(1, &[], &[1]).await;
-    assert_eq!(w.proposals().await, "1>2");
-    w.group(2, &[], &[1]).await;
-    assert_eq!(w.tiers().await, "1=unknown");
-    // 全都不对，用户仍可手动选择任意相册
-    assert!(w.photo(1, &[9]).await.is_some());
-    assert!(w.photo(1, &[2]).await.is_none(), "处理过的不能再次提交");
-    w.write_all().await;
-    assert_eq!(w.written(), [(9, vec![1])]);
+    w.sql("DROP TABLE held").await; // 0.1.3 的数据库
+    let app = World::open(w.dir.path(), None).await;
+    app.db.tx(|c| crate::review::decide_group(c, 1, &[], &[1])).await.unwrap();
+    assert_eq!(w.tiers().await, "1=maybe");
+    // 照片从图库删除后，记录一并清掉
+    w.sql("DELETE FROM photos WHERE id=1").await;
+    assert_eq!(w.text("SELECT photo_id AS x FROM held").await, "");
 }
 
 async fn undo_before_writing_and_not_after() {
@@ -517,9 +553,16 @@ async fn daily_backup_is_usable_and_limited() {
     for d in 10..20 {
         fs::write(dir.join(format!("daily-2020-01-{d}.db")), "").unwrap();
     }
+    for (i, v) in ["0.9.0", "0.10.0", "0.2.0"].iter().enumerate() {
+        fs::create_dir(dir.join(format!("before-{v}"))).unwrap();
+        let f = fs::File::create(dir.join(format!("before-{v}/app.db"))).unwrap();
+        f.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs([10, 30, 20][i])).unwrap();
+    }
     engine::daily(&w.app).await.unwrap();
-    let mut all: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+    engine::daily(&w.app).await.unwrap();
+    let (updates, mut all): (Vec<_>, Vec<_>) = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).partition(|p| p.is_dir());
     all.sort();
+    assert_eq!(updates, [dir.join("before-0.10.0")], "更新备份只留最近一份");
     assert_eq!(all.len(), 7);
     let c = rusqlite::Connection::open(all.last().unwrap()).unwrap();
     assert_eq!(c.query_row("SELECT count(*) FROM albums", [], |r| r.get::<_, i64>(0)).unwrap(), 4);

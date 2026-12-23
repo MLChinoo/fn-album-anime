@@ -75,6 +75,16 @@ CREATE TABLE writes (
 CREATE INDEX writes_state ON writes (state);
 ";
 
+/// 后来加的、旧版程序会直接忽略的表。不提高 SCHEMA，这样仍能退回旧版。
+const EXTRA: &str = "
+-- 用户从高把握移到待确认的照片，以及当时所在的角色
+CREATE TABLE IF NOT EXISTS held (
+  photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE,
+  album_id INTEGER NOT NULL, batch INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS held_batch ON held (batch);
+";
+
 #[derive(Clone)]
 pub struct Db(Arc<Mutex<Connection>>);
 
@@ -119,6 +129,7 @@ fn migrate(c: &mut Connection) -> Result<()> {
     if found < 1 {
         tx.execute_batch(SCHEMA_V1)?;
     }
+    tx.execute_batch(EXTRA)?;
     tx.pragma_update(None, "user_version", SCHEMA)?;
     tx.commit()?;
     Ok(())

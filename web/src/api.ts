@@ -13,7 +13,7 @@ export interface Summary { high: number; maybe: number; unknown: number; groups:
 export interface GroupPhoto { id: number; name: string; taken: string; distance: number; others: string | null }
 export interface Candidate { album_id: number; name: string; distance: number }
 export interface Person { bbox: { x0: number; y0: number; x1: number; y1: number }; candidates: Candidate[] }
-export interface Photo { id: number; name: string; taken: string; people: Person[]; proposals: number[]; accepted: string[] }
+export interface Photo { id: number; name: string; taken: string; people: Person[]; proposals: number[]; accepted: string[]; moved_from: string | null }
 export interface Album {
   id: number; name: string; photo_count: number; enabled: boolean
   references: number; small: boolean; cover: number | null

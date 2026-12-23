@@ -344,12 +344,12 @@ async fn review_list(State(app): Shared, Query(p): Query<Page>) -> Reply {
 struct GroupDecision {
     accept: Vec<i64>,
     #[serde(default)]
-    reject: Vec<i64>,
+    hold: Vec<i64>,
 }
 
 async fn decide_group(State(app): Shared, Path(album): Path<i64>, Json(f): Json<GroupDecision>) -> Reply {
-    let (batch, accepted) = app.db.tx(move |c| review::decide_group(c, album, &f.accept, &f.reject)).await?;
-    Ok(Json(json!({"batch": batch, "accepted": accepted, "undo_seconds": app.undo_seconds})))
+    let (batch, accepted, held) = app.db.tx(move |c| review::decide_group(c, album, &f.accept, &f.hold)).await?;
+    Ok(Json(json!({"batch": batch, "accepted": accepted, "held": held, "undo_seconds": app.undo_seconds})))
 }
 
 #[derive(Deserialize)]

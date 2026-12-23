@@ -273,9 +273,22 @@ pub async fn write_loop(app: Arc<App>) {
 
 const KEEP_BACKUPS: usize = 7;
 
+/// 启动器每次更新前都会备份，只留最近的一份。更新试运行期间，最近的正是可能要用来恢复的那份。
+fn prune_update_backups(dir: &std::path::Path) -> Result<()> {
+    let mut all: Vec<_> = std::fs::read_dir(dir)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("before-"))
+        .filter_map(|e| Some((std::fs::metadata(e.path().join("app.db")).ok()?.modified().ok()?, e.path()))).collect();
+    all.sort();
+    all.pop();
+    for (_, old) in all {
+        std::fs::remove_dir_all(old)?;
+    }
+    Ok(())
+}
+
 /// 每天一次：备份数据库、清理旧记录、检查更新。
 pub async fn daily(app: &App) -> Result<()> {
     let dir = app.data.join("backups");
+    prune_update_backups(&dir)?;
     let made = app.db.call(move |c| {
         let day: String = c.query_row("SELECT date('now','localtime')", [], |r| r.get(0))?;
         let path = dir.join(format!("daily-{day}.db"));
