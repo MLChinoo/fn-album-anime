@@ -35,7 +35,7 @@
 | `crates/bundle` | 更新包格式与签名 |
 | `web` | 网页（Vue 3 + Naive UI），构建后嵌入主程序 |
 | `docker` | 镜像与部署文件 |
-| `poc`、`tests`、`scripts` | Python 验证版（对照基准）与开发脚本 |
+| `scripts` | 编译、下载模型和发布用的脚本，以及核对识别结果的 Python 程序 |
 
 ## 开发
 

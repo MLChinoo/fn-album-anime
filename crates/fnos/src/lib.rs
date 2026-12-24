@@ -29,6 +29,13 @@ pub enum Error {
     Network(String),
 }
 
+impl Error {
+    /// 连不上 NAS，或需要重新登录：与具体的照片、相册无关，恢复后重试即可
+    pub fn is_outage(&self) -> bool {
+        matches!(self, Error::Unauthorized | Error::Network(_) | Error::Certificate)
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// 要连接的 NAS。`https` 地址必须带上已确认的证书指纹。

@@ -24,7 +24,7 @@ function key(e: KeyboardEvent) {
     <img :src="image(id, 'm')" :alt="name" @click="emit('close')" />
     <footer>
       <button class="plain step" :disabled="first" aria-label="上一张" @click="emit('move', -1)">‹</button>
-      <div class="grow info"><div class="name">{{ name }}</div><div class="small sub num">{{ date(taken) }}</div></div>
+      <div class="grow"><div class="cut">{{ name }}</div><div class="small sub num">{{ date(taken) }}</div></div>
       <slot />
       <button class="plain step" aria-label="关闭" @click="emit('close')">×</button>
       <button class="plain step" :disabled="last" aria-label="下一张" @click="emit('move', 1)">›</button>
@@ -39,7 +39,6 @@ dialog {
 }
 img { width: 100%; height: 100%; object-fit: contain; cursor: zoom-out; }
 footer { display: flex; align-items: center; gap: 12px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: #191c22; }
-.name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub { color: #a4abba; }
 .step { width: 40px; height: 40px; font-size: 26px; line-height: 1; text-align: center; border-radius: 8px; }
 .step:hover:not(:disabled) { background: #2b303a; }

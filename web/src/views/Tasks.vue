@@ -87,7 +87,6 @@ const states = { queued: '等待写入', writing: '正在写入', done: '已加�
 <style scoped>
 .link { color: var(--accent); }
 .box { padding: 18px 20px; display: grid; gap: 12px; }
-ul { list-style: none; margin: 0; padding: 0; }
 li { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 li:last-child { border-bottom: 0; }
 .cover { width: 36px; height: 44px; flex: none; border-radius: 5px; overflow: hidden; background: var(--hole); font-size: 0; }

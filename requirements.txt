@@ -1,6 +1,3 @@
-httpx
-websockets
-cryptography
 numpy
 pillow
 onnxruntime

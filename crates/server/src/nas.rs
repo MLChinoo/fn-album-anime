@@ -76,10 +76,14 @@ impl Nas {
         self.state.read().unwrap().as_ref().filter(|l| !l.expired).map(|l| l.photos.clone())
     }
 
-    pub fn set_expired(&self) {
-        if let Some(l) = self.state.write().unwrap().as_mut() {
+    /// 飞牛请求的结果都要经过这里：登录失效时记下来，暂停后台任务，由网页提示重新登录
+    pub fn check<T>(&self, result: fnos::Result<T>) -> fnos::Result<T> {
+        if let Err(fnos::Error::Unauthorized) = &result
+            && let Some(l) = self.state.write().unwrap().as_mut()
+        {
             l.expired = true;
         }
+        result
     }
 
     pub fn status(&self) -> Status {

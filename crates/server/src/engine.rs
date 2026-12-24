@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow, bail};
-use fnos::{Error as NasError, Photos};
+use anyhow::{Result, bail};
+use fnos::Photos;
 use rusqlite::params;
 
 use crate::app::App;
@@ -168,7 +168,7 @@ impl Scanner {
         let app = &self.app;
         app.phase("syncing");
         let _busy = app.nas_busy.lock().await;
-        let snapshot = sync::fetch(nas).await.map_err(|e| nas_error(app, e))?;
+        let snapshot = app.nas.check(sync::fetch(nas).await)?;
         let changes = sync::store(&app.db, snapshot).await?;
         app.db.tx(|c| suggest::derive_all(c, &Settings::load(c)?)).await?;
         app.refs_dirty.store(true, Relaxed);
@@ -206,8 +206,8 @@ impl Scanner {
         let db = self.app.db.clone();
         // 先记次数：万一这张图让整个程序崩溃，重启后不会无限重试
         let url: String = db.tx(move |c| Ok(c.query_row("UPDATE photos SET attempts=attempts+1 WHERE id=? RETURNING m_url", [photo], |r| r.get(0))?)).await?;
-        let problem = match nas.image(&url).await {
-            Err(e @ (NasError::Unauthorized | NasError::Network(_) | NasError::Certificate)) => return self.forgive(photo, nas_error(&self.app, e)).await,
+        let problem = match self.app.nas.check(nas.image(&url).await) {
+            Err(e) if e.is_outage() => return self.forgive(photo, e.into()).await,
             Err(e) => format!("无法读取缩略图：{e}"),
             Ok((image, _)) => match self.analyzer.analyze(&image, s.threads).await {
                 Err(e @ WorkerError::Start(_)) => return self.forgive(photo, e.into()).await,
@@ -238,18 +238,11 @@ impl Scanner {
     }
 }
 
-fn nas_error(app: &App, e: NasError) -> anyhow::Error {
-    if matches!(e, NasError::Unauthorized) {
-        app.nas.set_expired();
-    }
-    anyhow!(e)
-}
-
 /// 写入一批用户已确认的照片。返回下次检查前要等的时间。
 pub async fn write_step(app: &App) -> Result<Duration> {
     let Some(nas) = app.nas.photos() else { return Ok(Duration::from_secs(10)) };
     let _busy = app.nas_busy.lock().await;
-    Ok(match writer::step(&app.db, &nas, app.undo_seconds).await? {
+    Ok(match writer::step(app, &nas, app.undo_seconds).await? {
         writer::Step::Idle => Duration::from_secs(5),
         writer::Step::Wrote { album, count } => {
             app.learned_at.store(db::now(), Relaxed);
@@ -269,7 +262,6 @@ pub async fn write_step(app: &App) -> Result<Duration> {
             Duration::from_secs(5)
         }
         writer::Step::Unauthorized => {
-            app.nas.set_expired();
             app.event("error", "飞牛会话已失效，请重新登录；未写入的照片会保留").await;
             Duration::from_secs(5)
         }

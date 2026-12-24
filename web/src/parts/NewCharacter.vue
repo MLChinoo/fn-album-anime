@@ -46,5 +46,4 @@ const enter = (e: KeyboardEvent) => { if (!e.isComposing) { e.preventDefault(); 
 
 <style scoped>
 .like { gap: 6px; }
-.cut { overflow: hidden; text-overflow: ellipsis; }
 </style>

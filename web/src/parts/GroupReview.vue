@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { NButton, NSelect, NSpin } from 'naive-ui'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { api, type GroupPhoto } from '../api'
-import { num, offerUndo, phaseText, refreshSummary, store, typing, useRun } from '../store'
+import { num, offerUndo, phaseText, refreshSummary, store, useKeys, useRun } from '../store'
 import Lightbox from './Lightbox.vue'
-import Thumb from './Thumb.vue'
+import PhotoTile from './PhotoTile.vue'
 
 const BATCH = 60
 const groups = computed(() => store.summary?.groups ?? [])
@@ -74,8 +74,8 @@ async function closeZoom() {
 
 // ---- 键盘 ----
 const tiles = () => [...(wall.value?.querySelectorAll<HTMLElement>('.pick') ?? [])]
-function key(e: KeyboardEvent) {
-  if (typing(e) || zoom.value !== null) return
+useKeys((e) => {
+  if (zoom.value !== null) return
   if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); void confirm(); return }
   const step = { j: 1, k: -1 }[e.key.toLowerCase()]
   if (step) {
@@ -91,9 +91,7 @@ function key(e: KeyboardEvent) {
   const move = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[e.key]!
   e.preventDefault()
   all[at < 0 ? 0 : Math.min(Math.max(at + move, 0), all.length - 1)].focus()
-}
-onMounted(() => addEventListener('keydown', key))
-onUnmounted(() => removeEventListener('keydown', key))
+})
 
 const options = computed(() => groups.value.map((g) => ({ value: g.album_id, label: `${g.name}（${g.count}）` })))
 </script>
@@ -107,11 +105,11 @@ const options = computed(() => groups.value.map((g) => ({ value: g.album_id, lab
   <div v-else class="split">
     <aside aria-label="角色">
       <button v-for="g in groups" :key="g.album_id" class="plain" :aria-current="g.album_id === album || undefined" @click="show(g.album_id)">
-        <span class="grow name">{{ g.name }}</span><span class="num muted">{{ num(g.count) }}</span>
+        <span class="grow cut">{{ g.name }}</span><span class="num muted">{{ num(g.count) }}</span>
       </button>
     </aside>
     <section>
-      <div class="bar">
+      <div class="bar pinned">
         <NSelect class="chooser" :value="album" :options="options" filterable @update:value="show" />
         <h1 class="title">{{ group?.name }}</h1>
         <p class="muted small grow note">
@@ -125,15 +123,11 @@ const options = computed(() => groups.value.map((g) => ({ value: g.album_id, lab
       </div>
       <div v-if="loading" class="empty"><NSpin /></div>
       <ul v-else ref="wall" class="wall">
-        <li v-for="p in photos" :key="p.id" :class="{ out: moved.has(p.id) }">
-          <button class="plain pick" :aria-pressed="!moved.has(p.id)" :aria-label="`${p.name}，${moved.has(p.id) ? '将移到待确认' : '将加入'}`" @click="toggle(p.id)">
-            <Thumb :id="p.id" alt="" />
-            <span v-if="moved.has(p.id)" class="mark">移到待确认</span>
-          </button>
-          <button class="plain look" :aria-label="`放大 ${p.name}`" tabindex="-1" @click="zoom = p.id">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2H14v4.500M14 2 9 7M6.500 14H2V9.500M2 14l5-5" /></svg>
-          </button>
-          <span v-if="p.others" class="others small" :title="`同一张图还有：${p.others}`">还有 {{ p.others }}</span>
+        <li v-for="p in photos" :key="p.id">
+          <PhotoTile :id="p.id" :label="`${p.name}，${moved.has(p.id) ? '将移到待确认' : '将加入'}`" :pressed="!moved.has(p.id)" :mark="moved.has(p.id) ? '移到待确认' : ''"
+            :zoom-label="`放大 ${p.name}`" :zoom-tabindex="-1" @toggle="toggle(p.id)" @zoom="zoom = p.id">
+            <span v-if="p.others" class="others small cut" :title="`同一张图还有：${p.others}`">还有 {{ p.others }}</span>
+          </PhotoTile>
         </li>
       </ul>
       <p v-if="photos.length" class="keys muted small help">
@@ -143,7 +137,8 @@ const options = computed(() => groups.value.map((g) => ({ value: g.album_id, lab
   </div>
   <Lightbox v-if="zoomed >= 0" :id="photos[zoomed].id" :name="photos[zoomed].name" :taken="photos[zoomed].taken" :first="zoomed === 0"
     :last="zoomed === photos.length - 1" @close="closeZoom" @move="zoom = photos[zoomed + $event].id" @toggle="toggle(photos[zoomed].id)">
-    <NButton size="small" :type="moved.has(photos[zoomed].id) ? 'primary' : 'default'" @click="toggle(photos[zoomed].id)">
+    <!-- 大图的背景总是深色，默认的深色字看不清 -->
+    <NButton size="small" v-bind="moved.has(photos[zoomed].id) ? { type: 'primary' } : { ghost: true, color: '#f1f3f7' }" @click="toggle(photos[zoomed].id)">
       {{ moved.has(photos[zoomed].id) ? '恢复' : '移到待确认' }}
     </NButton>
   </Lightbox>
@@ -155,21 +150,12 @@ aside { position: sticky; top: var(--bar); max-height: calc(100dvh - var(--bar))
 aside button { display: flex; gap: 8px; padding: 6px 10px; border-radius: 7px; }
 aside button:hover { background: var(--hole); }
 aside [aria-current] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-.name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 section { padding: 0 20px 90px 8px; }
-.bar { position: sticky; top: var(--bar); z-index: 10; display: flex; align-items: center; gap: 14px; padding: 10px 0; background: var(--bg); }
+.bar { display: flex; align-items: center; gap: 14px; padding: 10px 0; }
 .title { white-space: nowrap; }
 .chooser { display: none; }
-.wall { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
-.wall li { position: relative; aspect-ratio: 3 / 4; border-radius: 8px; overflow: hidden; background: var(--hole); }
-.wall li:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
-.pick { width: 100%; height: 100%; display: block; }
-.out :deep(img) { opacity: .28; filter: grayscale(1); }
-.mark { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 600; text-align: center; }
-.look { position: absolute; z-index: 1; bottom: 5px; right: 5px; width: 32px; height: 32px; border-radius: 7px; background: rgb(14 16 19 / .55); display: grid; place-items: center; }
-.look:hover { background: rgb(14 16 19 / .85); }
-.look svg { width: 15px; fill: none; stroke: #fff; stroke-width: 1.600; stroke-linecap: round; stroke-linejoin: round; }
-.others { position: absolute; inset: auto 0 0; padding: 10px 42px 10px 8px; color: #fff; background: rgb(14 16 19 / .66); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.wall { margin-top: 4px; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.others { position: absolute; inset: auto 0 0; padding: 10px 42px 10px 8px; color: #fff; background: rgb(14 16 19 / .66); pointer-events: none; }
 .help { margin-top: 18px; }
 @media (max-width: 720px) {
   .split { display: block; }

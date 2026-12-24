@@ -6,11 +6,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from imgutils.detect import detect_person
 from imgutils.validate.real import anime_real_score
 
-from poc import recognize as R
+import recognize as R
 
 rows = [json.loads(l) for l in open(sys.argv[1])][:int(sys.argv[3]) if len(sys.argv) > 3 else None]
 R.set_threads(4)
@@ -25,8 +24,7 @@ for r in rows:
         print("人数不同", r["id"], len(py), len(rs), [round(p["score"], 3) for p in r["people"]])
     for b, p in zip(rs, r["people"]):
         box_diff.append(min(max(abs(x - y) for x, y in zip(b, q)) for q in py) / max(im.size))
-        x = np.asarray(im.crop(b).resize((384, 384), Image.BILINEAR), np.float32).transpose(2, 0, 1) / 255
-        f = R._session("model_feat").run(["output"], {"input": ((x - R._MEAN) / R._STD)[None]})[0][0]
+        f = R.feature(im.crop(b))
         cos.append(float(f @ np.array(p["feature"]) / np.linalg.norm(f)))
 print(f"{len(rows)} 张 {len(cos)} 人；人数不同 {count_diff} 张")
 print(f"同一裁剪的特征余弦：最低 {min(cos):.6f}，平均 {np.mean(cos):.6f}，低于 0.999 的 {sum(c < .999 for c in cos)} 个")

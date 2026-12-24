@@ -2,8 +2,9 @@
 import { NButton, NCheckbox } from 'naive-ui'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { image, type DupGroup, type DupPhoto } from '../api'
-import { likeness, typing } from '../store'
+import { useKeys } from '../store'
 import DuplicateActions from './DuplicateActions.vue'
+import Likeness from './Likeness.vue'
 import PhotoFacts from './PhotoFacts.vue'
 
 /** 全屏并排对比一组照片，缩放和拖动同步 */
@@ -123,8 +124,8 @@ watch(shown, (list) => {
 
 // ---- 按键与焦点 ----
 const root = ref<HTMLElement>()
-function key(e: KeyboardEvent) {
-  if (props.locked || typing(e)) return
+useKeys((e) => {
+  if (props.locked) return
   if (e.key === 'Escape') emit('close')
   else if (e.key === 'ArrowLeft' && !props.first) emit('move', -1)
   else if (e.key === 'ArrowRight' && !props.last) emit('move', 1)
@@ -134,11 +135,10 @@ function key(e: KeyboardEvent) {
   else if (/^[1-3]$/.test(e.key) && shown.value[Number(e.key) - 1]) emit('toggle', shown.value[Number(e.key) - 1].id)
   else return
   e.preventDefault()
-}
+})
 const page = document.getElementById('app')
 onMounted(() => {
   narrow.addEventListener('change', resize)
-  addEventListener('keydown', key)
   document.documentElement.style.overflow = 'hidden'
   if (page) page.inert = true
   root.value?.focus()
@@ -146,7 +146,6 @@ onMounted(() => {
 onUnmounted(() => {
   clearTimeout(timer)
   narrow.removeEventListener('change', resize)
-  removeEventListener('keydown', key)
   document.documentElement.style.overflow = ''
   if (page) page.inert = false
 })
@@ -184,7 +183,7 @@ onUnmounted(() => {
           </div>
           <div class="info">
             <div class="row head">
-              <p class="grow small num like" :class="{ best: !p.match }">{{ likeness(p) }}</p>
+              <Likeness class="grow" :photo="p" />
               <NButton size="small" :type="removed.has(p.id) ? 'default' : 'error'" :ghost="!removed.has(p.id)" @click="emit('toggle', p.id)">
                 {{ removed.has(p.id) ? '改为保留' : '移到回收站' }}
               </NButton>
@@ -218,8 +217,6 @@ img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: conta
 .note { bottom: 8px; left: 8px; }
 .info { padding: 8px 12px 10px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 4px; max-height: 40dvh; overflow-y: auto; }
 .head { flex-wrap: nowrap; }
-.like { font-weight: 600; }
-.best { color: var(--accent); }
 .end { flex: none; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--panel); }
 @media (max-width: 720px) {
   header { padding: 0 8px; gap: 6px; }

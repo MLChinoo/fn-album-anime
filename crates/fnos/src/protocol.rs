@@ -108,7 +108,7 @@ mod tests {
         assert_eq!(q, "a=1&b=%E8%A7%92%20%E8%89%B2&t=2026%3A01%3A01%2000%3A00%3A00");
     }
 
-    /// 期望值由已在真实 NAS 上验证过的 Python 版 poc/protocol.py 生成
+    /// 期望值由最初的 Python 验证版生成，已在真实 NAS 上验证过
     #[test]
     fn signature_matches_python() {
         assert_eq!(sign("/p/api/v1/album/list", "a=1&b=角 色", 123456, 1700000000000), include_str!("../tests/authx.txt").trim());

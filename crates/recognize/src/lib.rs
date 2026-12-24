@@ -1,6 +1,6 @@
 //! 识别流程：动漫/实拍分类 → 人物检测 → CCIP 特征 → 与参考图比距离。
 //!
-//! 预处理与 Python 版（poc/recognize.py，基于 imgutils）逐项对应；改动后必须重跑对比，
+//! 预处理与 Python 版（scripts/recognize.py，基于 imgutils）逐项对应；改动后必须重跑对比，
 //! 因为缩放方式的细微差别都会让特征偏移、阈值失效。
 
 mod detect;

@@ -68,7 +68,7 @@ const send = (path: string) => run(async () => {
 <style scoped>
 .gate { max-width: 460px; margin: 0 auto; padding: min(12vh, 100px) 16px 40px; }
 .box { padding: 26px 26px 28px; display: grid; gap: 14px; }
-.steps { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 0; margin: 0 0 18px; color: var(--muted); }
+.steps { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-bottom: 18px; color: var(--muted); }
 .steps li { display: flex; align-items: center; gap: 7px; }
 .steps span { width: 20px; line-height: 20px; border-radius: 10px; text-align: center; background: var(--hole); }
 .steps [aria-current] { color: var(--text); font-weight: 600; }

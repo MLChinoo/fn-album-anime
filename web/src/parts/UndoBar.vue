@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { NButton, useMessage } from 'naive-ui'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { api } from '../api'
-import { refreshSummary, typing, undos, useRun } from '../store'
+import { refreshSummary, undos, useKeys, useRun } from '../store'
 
 const now = ref(Date.now())
 const timer = setInterval(() => {
   now.value = Date.now()
   undos.value = undos.value.filter((u) => u.until > now.value)
 }, 500)
+onUnmounted(() => clearInterval(timer))
 const last = computed(() => undos.value.at(-1))
 const left = computed(() => (last.value ? Math.ceil((last.value.until - now.value) / 1000) : 0))
 const { run, busy } = useRun()
@@ -26,9 +27,7 @@ function undo() {
     await refreshSummary()
   })
 }
-const key = (e: KeyboardEvent) => { if (e.key.toLowerCase() === 'z' && !typing(e)) undo() }
-onMounted(() => addEventListener('keydown', key))
-onUnmounted(() => { clearInterval(timer); removeEventListener('keydown', key) })
+useKeys((e) => { if (e.key.toLowerCase() === 'z') undo() })
 </script>
 
 <template>

@@ -41,7 +41,7 @@ const progress = computed(() => {
           {{ n.name }}<span v-if="n.id === 'review' && waiting" class="count num">{{ waiting > 999 ? '999+' : waiting }}</span>
         </a>
       </nav>
-      <a href="#/tasks" class="phase muted small num">{{ progress }}</a>
+      <a href="#/tasks" class="phase muted small num cut">{{ progress }}</a>
     </header>
     <div v-if="store.state?.nas?.state === 'expired'" class="banner" role="alert">
       飞牛的登录已失效，识别和写入已暂停。<a href="#/settings">重新登录</a>
@@ -75,7 +75,7 @@ nav a {
 nav a:hover { color: var(--text); }
 nav a[aria-current] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
 .count { font-size: 12px; line-height: 18px; padding: 0 7px; border-radius: 9px; background: var(--accent-soft); color: var(--accent); }
-.phase { margin-left: auto; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.phase { margin-left: auto; text-decoration: none; }
 .banner { background: var(--warn-bg); color: var(--warn-text); padding: 9px 20px; text-align: center; }
 .banner a { color: inherit; font-weight: 600; }
 @media (max-width: 720px) {

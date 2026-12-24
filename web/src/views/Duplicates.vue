@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { NButton, NModal, NProgress, NSpin, useMessage, type MessageReactive } from 'naive-ui'
+import { NButton, NProgress, NSpin, useMessage, type MessageReactive } from 'naive-ui'
 import { computed, nextTick, ref, watch } from 'vue'
 import { api, type DupGroup, type DupSummary, type DupTier, type Settings } from '../api'
 import Compare from '../parts/Compare.vue'
+import ConfirmDelete from '../parts/ConfirmDelete.vue'
 import DuplicateGroup from '../parts/DuplicateGroup.vue'
+import Tabs from '../parts/Tabs.vue'
 import { num, offerUndo, phaseText, range, store, usePoll, useRun } from '../store'
 
 const PAGE = 20
@@ -13,7 +15,6 @@ const tabs: { id: DupTier; name: string; hint: string }[] = [
   { id: 'different', name: '局部不同', hint: '水印、文字或差分图，由你选择' },
 ]
 const tab = ref<DupTier>('same')
-const hint = computed(() => tabs.find((t) => t.id === tab.value)!.hint)
 const summary = ref<DupSummary | null>(null)
 const scope = ref('')
 const groups = ref<DupGroup[]>([])
@@ -168,13 +169,9 @@ const start = () => run(async () => { await api('POST', '/duplicates/start', {})
     </section>
   </div>
   <template v-else>
-    <div class="tabs" role="tablist" aria-label="查重分类">
-      <button v-for="t in tabs" :key="t.id" class="plain" role="tab" :aria-selected="tab === t.id" @click="tab = t.id">
-        {{ t.name }} <span class="num muted">{{ num(summary.groups[t.id]) }}</span>
-      </button>
-      <span class="muted small hint">{{ hint }}</span>
+    <Tabs v-model="tab" class="pinned" label="查重分类" :tabs="tabs" :count="(t) => summary!.groups[t]">
       <NButton v-if="tab === 'same' && batch.length > 1" class="all" :disabled="busy" @click="ask(batch)">处理已显示的 {{ batch.length }} 组…</NButton>
-    </div>
+    </Tabs>
     <div class="body">
       <div v-if="left > 0 && summary.enabled" class="progress">
         <NProgress type="line" :percentage="percent" color="var(--accent)" :height="6" :show-indicator="false" :processing="running" />
@@ -203,23 +200,15 @@ const start = () => run(async () => { await api('POST', '/duplicates/start', {})
     :position="`${at + 1} / ${num(Math.max(summary.groups[tab], groups.length))}`" :first="at === 0" :last="at === groups.length - 1"
     @close="close" @move="move" @toggle="toggle(current, $event)" @remove="remove(current)" @keep="keepAll(current)" />
 
-  <NModal :show="asking" preset="dialog" type="error" :title="everything ? '整组照片都删除？' : `删除 ${amount} 张重复照片？`" positive-text="移到回收站" negative-text="取消"
-    :positive-button-props="{ type: 'error' }" :loading="busy" :mask-closable="!busy" @positive-click="confirm(), false"
-    @negative-click="asking = false" @close="asking = false" @mask-click="asking = false" @esc="asking = false">
+  <ConfirmDelete :show="asking" :title="everything ? '整组照片都删除？' : `删除 ${amount} 张重复照片？`" :busy="busy" @close="asking = false" @confirm="confirm">
     <p v-if="everything">这 {{ amount }} 张相似的照片一张都不保留，它们的相册归类也会消失。</p>
     <p v-else>共 {{ pending.length }} 组，保留 {{ pending.reduce((n, g) => n + g.photos.length, 0) - amount }} 张，其余 {{ amount }} 张移到飞牛相册的回收站。</p>
     <p class="gap"><b>30 天后飞牛会把原图从磁盘彻底删除</b>。在那之前，可以到飞牛相册的回收站里还原。</p>
-  </NModal>
+  </ConfirmDelete>
 </template>
 
 <style scoped>
 .intro { padding: 24px; display: grid; gap: 12px; max-width: 720px; margin: 0 auto; }
-.tabs { position: sticky; top: var(--bar); z-index: 10; display: flex; align-items: center; gap: 6px; padding: 12px 20px; background: var(--bg); }
-.tabs > .plain { padding: 5px 13px; border-radius: 7px; white-space: nowrap; }
-.tabs > .plain:hover { background: var(--hole); }
-.tabs [aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-.tabs [aria-selected="true"] span { color: inherit; font-weight: 400; }
-.hint { margin-left: 10px; }
 .all { margin-left: auto; }
 .body { padding: 0 20px 90px; display: grid; gap: 14px; }
 .progress { display: grid; gap: 4px; }
@@ -228,9 +217,7 @@ const start = () => run(async () => { await api('POST', '/duplicates/start', {})
 .intro a { color: var(--accent); }
 .gap { margin-top: 8px; }
 @media (max-width: 720px) {
-  .tabs { padding: 10px 14px; gap: 2px; flex-wrap: wrap; }
-  .tabs > .plain { padding: 5px 8px; }
-  .hint { display: none; }
+  .tabs { flex-wrap: wrap; }
   .all { flex-basis: 100%; margin: 6px 0 0; }
   .body { padding: 0 14px 24px; }
 }

@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI64};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 use std::time::Duration;
 
 use anyhow::Result;
 use bundle::Manifest;
+use rusqlite::Connection;
 use serde::Serialize;
 use tokio::sync::{Notify, Semaphore, watch};
 
@@ -57,6 +58,21 @@ pub struct Status {
     pub seconds_per_photo: f32,
 }
 
+/// 旧版本留下的数据改按现在的规则处理。返回是否缺少内容、需要立即同步。
+///
+/// 每次启动都检查，不记“已经做过”：程序文件损坏时，启动器会临时改用镜像自带的旧版本，
+/// 它留下的数据也要补救，否则会有照片悄悄漏掉。与真实图库同等规模时只要几十毫秒。
+fn upgrade(c: &Connection) -> Result<bool> {
+    // 0.2.1 及以前，判成实拍的没有检测人物：重新识别
+    c.execute("UPDATE photos SET scan='pending', attempts=0 WHERE scan='done' AND NOT EXISTS (SELECT 1 FROM people x WHERE x.photo_id=photos.id)", [])?;
+    // 0.2.0 及以前，可以标记为“其他角色”，后来改成了新建角色：放回审核
+    c.execute("UPDATE photos SET verdict=NULL, verdict_batch=NULL WHERE verdict='unknown'", [])?;
+    // 分档规则可能随版本变化
+    suggest::derive_all(c, &Settings::load(c)?)?;
+    // 0.1.5 及以前，没有记录分辨率和大小：不等定时同步，立即补全
+    Ok(c.prepare("SELECT 1 FROM photos p WHERE gone=0 AND NOT EXISTS (SELECT 1 FROM photo_info i WHERE i.photo_id=p.id)")?.exists([])?)
+}
+
 impl App {
     pub async fn open(data: PathBuf, manifest: Option<&Manifest>, updater: Updater) -> Result<Self> {
         std::fs::create_dir_all(data.join("backups"))?;
@@ -75,14 +91,7 @@ impl App {
                 }
                 db::set(c, "feature_model", &model)?;
             }
-            // 以前判成实拍的没有检测人物，补上
-            c.execute("UPDATE photos SET scan='pending', attempts=0 WHERE scan='done' AND NOT EXISTS (SELECT 1 FROM people x WHERE x.photo_id=photos.id)", [])?;
-            // 以前可以标记为“其他角色”，现在改成新建角色，放回审核
-            c.execute("UPDATE photos SET verdict=NULL, verdict_batch=NULL WHERE verdict='unknown'", [])?;
-            // 分档规则可能随版本变化，立即重算
-            suggest::derive_all(c, &Settings::load(c)?)?;
-            // 从没有记录分辨率的旧版本升级而来：不等定时同步，立即补全
-            Ok(c.prepare("SELECT 1 FROM photos p WHERE gone=0 AND NOT EXISTS (SELECT 1 FROM photo_info i WHERE i.photo_id=p.id)")?.exists([])?)
+            upgrade(c)
         }).await?;
         Ok(Self {
             nas: Nas::open(data.join("session.json")),
@@ -92,6 +101,18 @@ impl App {
             nas_busy: Default::default(), image_slots: Semaphore::new(8),
             status: Mutex::default(), exit: watch::Sender::new(None), undo_seconds: 30,
         })
+    }
+
+    /// 尽快同步图库
+    pub fn sync_soon(&self) {
+        self.sync_now.store(true, Relaxed);
+        self.wake.notify_one();
+    }
+
+    /// 角色相册或设置变了：重新载入参考库，并看看有没有新的事做
+    pub fn refs_changed(&self) {
+        self.refs_dirty.store(true, Relaxed);
+        self.wake.notify_one();
     }
 
     pub fn phase(&self, phase: &'static str) {

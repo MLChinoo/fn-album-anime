@@ -1,6 +1,6 @@
 import { useMessage, type MessageReactive } from 'naive-ui'
-import { onUnmounted, reactive, ref } from 'vue'
-import { api, ApiError, whenUnauthorized, type DupPhoto, type State, type Summary, type Tasks } from './api'
+import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { api, ApiError, whenUnauthorized, type State, type Summary, type Tasks } from './api'
 
 export const store = reactive({
   state: null as State | null,
@@ -64,6 +64,16 @@ export function useRun() {
   return { run, busy }
 }
 
+/** 正在输入或用了组合键，快捷键不应打断 */
+const typing = (e: KeyboardEvent) => e.ctrlKey || e.metaKey || e.altKey || e.isComposing
+  || (e.target instanceof HTMLElement && !!e.target.closest('input, textarea, [contenteditable], .n-base-selection'))
+/** 快捷键，组件显示期间有效 */
+export function useKeys(f: (e: KeyboardEvent) => void) {
+  const key = (e: KeyboardEvent) => { if (!typing(e)) f(e) }
+  onMounted(() => addEventListener('keydown', key))
+  onUnmounted(() => removeEventListener('keydown', key))
+}
+
 // ---- 撤销 ----
 
 /** 撤销：审核操作按批次号撤销，其他操作自带撤销方法 */
@@ -98,16 +108,6 @@ export const time = (s: number) => new Date(s * 1000).toLocaleString('zh-CN', { 
 export const taken = (s: string) => s.slice(0, 16).replace(/^(\d+):(\d+):/, '$1-$2-')
 export const num = (n: number) => n.toLocaleString('zh-CN')
 
-/** 向下取整到 0.1%，有差别的不显示成 100% */
-const percent = (v: number, exact = false) => `${Math.min(Math.floor(v * 1000) / 10, exact ? 100 : 99.9)}%`
-/** 与建议保留的那张相比有多像 */
-export function likeness({ match: m }: DupPhoto) {
-  if (!m) return '建议保留'
-  if (m.kind === 'same') return `相似度 ${percent(m.score, true)}`
-  if (m.overlap < 0.985) return `画面重合 ${percent(m.overlap)}，重合处 ${percent(m.score)} 相同`
-  return `相似度 ${percent(m.score)}，局部不同`
-}
-
 /** 还要多久，如“约 27 分钟”；速度未知时为空 */
 export function eta(photos: number, secondsEach: number) {
   const left = photos * secondsEach
@@ -122,6 +122,3 @@ export const phases: Record<string, string> = {
   scanning: '正在识别', fingerprints: '正在查重：读取照片', comparing: '正在查重：比对画面', idle: '全部识别完成', paused: '已暂停', waiting: '等待运行时段', no_albums: '还没有选择角色相册',
 }
 export const phaseText = (t: Tasks | null) => (t && phases[t.phase]) || '正在启动'
-/** 快捷键不应打断输入 */
-export const typing = (e: KeyboardEvent) => e.ctrlKey || e.metaKey || e.altKey || e.isComposing
-  || (e.target instanceof HTMLElement && !!e.target.closest('input, textarea, [contenteditable], .n-base-selection'))

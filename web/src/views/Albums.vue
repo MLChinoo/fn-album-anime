@@ -95,7 +95,7 @@ const reset = () => { chosen.value = new Set(albums.value.filter((a) => a.enable
 
 <style scoped>
 .search { width: 220px; }
-ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+ul { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
 li { display: flex; align-items: center; gap: 12px; padding: 8px 14px 8px 8px; cursor: pointer; }
 li.on { border-color: var(--accent); }
 .cover { width: 52px; height: 64px; flex: none; border-radius: 6px; overflow: hidden; background: var(--hole); font-size: 10px; }

@@ -10,8 +10,8 @@ use anyhow::Result;
 use fnos::{Album, Error, Photos};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::db::{self, Db};
-use crate::review;
+use crate::app::App;
+use crate::{db, review};
 
 const BATCH: usize = 50;
 const MAX_ATTEMPTS: u32 = 3;
@@ -104,11 +104,11 @@ async fn write(nas: &Photos, batch: &Batch, photos: &[i64]) -> fnos::Result<Resu
     Ok(Ok((album, after)))
 }
 
-pub async fn step(db: &Db, nas: &Photos, delay: i64) -> Result<Step> {
-    let Some(batch) = db.tx(move |c| claim(c, delay)).await? else { return Ok(Step::Idle) };
+pub async fn step(app: &App, nas: &Photos, delay: i64) -> Result<Step> {
+    let Some(batch) = app.db.tx(move |c| claim(c, delay)).await? else { return Ok(Step::Idle) };
     let photos: Vec<i64> = batch.items.iter().map(|x| x.1).collect();
-    let result = write(nas, &batch, &photos).await;
-    db.tx(move |c| finish(c, &batch, result)).await
+    let result = app.nas.check(write(nas, &batch, &photos).await);
+    app.db.tx(move |c| finish(c, &batch, result)).await
 }
 
 /// 相册已经创建：占位的编号换成真正的编号，并作为角色参与识别
@@ -136,7 +136,7 @@ fn finish(c: &Connection, batch: &Batch, result: fnos::Result<Result<(Album, Has
         }
         Err(e) => {
             // 连不上 NAS 不是照片的问题，不计入照片的重试次数
-            let blame = !matches!(e, Error::Network(_) | Error::Certificate);
+            let blame = !e.is_outage();
             for (id, _) in &batch.items {
                 requeue(*id, &e.to_string(), blame)?;
             }
