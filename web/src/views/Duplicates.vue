@@ -186,6 +186,7 @@ const start = () => run(async () => { await api('POST', '/duplicates/start', {})
           <h2>{{ summary.incomplete ? '还缺少照片信息' : { same: '没有几乎相同的照片', cropped: '没有裁剪过的照片', different: '没有局部不同的照片' }[tab] }}</h2>
           <p v-if="summary.incomplete" class="muted">正在从飞牛读取分辨率和大小，读完后会列出来。</p>
           <p v-else class="muted">{{ left > 0 ? '还在查找中。' : summary.enabled ? '新增的照片会自动查重。' : '自动查重已在设置里关闭。' }}</p>
+          <p v-if="tab !== 'same'" class="muted">相似度低于 {{ Math.round(summary.min_similarity * 100) }}% 的没有列出，可以在<a href="#/settings">设置</a>里调整。</p>
         </template>
       </div>
       <div v-else ref="list" class="groups">
@@ -214,7 +215,7 @@ const start = () => run(async () => { await api('POST', '/duplicates/start', {})
 .progress { display: grid; gap: 4px; }
 .groups { display: grid; align-items: start; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 450px), 1fr)); }
 .more { grid-column: 1 / -1; justify-self: center; }
-.intro a { color: var(--accent); }
+.intro a, .empty a { color: var(--accent); }
 .gap { margin-top: 8px; }
 @media (max-width: 720px) {
   .tabs { flex-wrap: wrap; }

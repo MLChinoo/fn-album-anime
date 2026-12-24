@@ -31,6 +31,13 @@ fn edited(i: &RgbImage) -> RgbImage {
     i
 }
 
+/// 整体调亮：还是同一张图，但相似度在 60–80% 之间
+pub fn toned(i: &RgbImage) -> RgbImage {
+    let mut i = i.clone();
+    i.pixels_mut().for_each(|p| p.0 = p.0.map(|v| (v as f32 * 0.91 + 255.0 * 0.09) as u8));
+    i
+}
+
 fn cropped(i: &RgbImage) -> RgbImage {
     imageops::crop_imm(i, 20, 20, 320, 430).to_image()
 }
@@ -82,7 +89,7 @@ async fn duplicates_are_found_and_sorted_by_kind() {
     assert!(v["photos"][1]["match"]["score"].as_f64().unwrap() > 0.99);
 
     // 全部比较过后不再重复工作；新照片只和已有的比较
-    let count = || w.text("SELECT count(*) AS x FROM dup_done");
+    let count = || w.text("SELECT count(*) AS x FROM dup_compared");
     let before: i64 = count().await.parse().unwrap();
     {
         let mut n = w.nas.lock().unwrap();
@@ -93,7 +100,7 @@ async fn duplicates_are_found_and_sorted_by_kind() {
         n.sizes.insert(6, (10, 10, 1));
     }
     w.sync().await;
-    assert_eq!(w.text("SELECT count(*) AS x FROM dup_done").await, (before + 2).to_string());
+    assert_eq!(w.text("SELECT count(*) AS x FROM dup_compared").await, (before + 2).to_string());
     assert_eq!(w.duplicates().await, "cropped:202,201 different:102,3 same:102,2,1 same:103,6");
 }
 
@@ -121,6 +128,29 @@ async fn duplicates_follow_the_scan_range() {
     // 含相机原片的不能批量处理，单独处理可以
     assert!(w.resolve(&[(&[101, 2], &[2]), (&[101, 2], &[2])]).await.is_err());
     assert!(w.resolve(&[(&[101, 2], &[2])]).await.is_ok());
+}
+
+async fn only_similar_enough_photos_are_shown() {
+    let (a, b) = (picture(7777), picture(8888));
+    let mut w = World::with_pictures(&[(1, a.clone()), (2, toned(&a)), (3, b.clone()), (4, edited(&b))]).await;
+    w.sync().await;
+    let scores = w.text("SELECT score AS x FROM dup_pairs ORDER BY a").await;
+    let [tone, edit] = scores.split(' ').map(|v| v.parse::<f64>().unwrap()).collect::<Vec<_>>()[..] else { panic!("{scores}") };
+    assert!((0.6..0.8).contains(&tone) && (0.9..0.99).contains(&edit), "{scores}");
+    assert_eq!(w.duplicates().await, "different:4,3");
+    let counted = |least: f32| w.app.db.call(move |c| duplicates::overview(c, &Settings { min_similarity: least, ..Settings::load(c)? }));
+    for (least, groups) in [(0.6, 2), (0.8, 1), (0.99, 0)] {
+        assert_eq!(counted(least).await.unwrap()["groups"], json!({"same": 0, "cropped": 0, "different": groups}), "{least}");
+    }
+    // 改设置后马上生效，不用重新比对
+    w.settings(|s| s.min_similarity = 0.6).await;
+    assert_eq!(w.duplicates().await, "different:2,1 different:4,3");
+    // 调高后隐藏的不能删除，但不会当成已经看过
+    w.settings(|s| s.min_similarity = 0.99).await;
+    assert_eq!(w.duplicates().await, "");
+    assert!(w.resolve(&[(&[4, 3], &[3])]).await.is_err());
+    w.settings(|s| s.min_similarity = 0.8).await;
+    assert_eq!(w.resolve(&[(&[4, 3], &[3])]).await.unwrap().1, 1);
 }
 
 async fn live_photos_are_not_deleted_in_bulk() {
@@ -318,7 +348,7 @@ async fn unreadable_pictures_do_not_block_the_rest() {
     let v = w.app.db.call(|c| duplicates::summary(c)).await.unwrap();
     assert_eq!((v["failed"].clone(), v["total"].as_i64().unwrap() - 1), (json!(1), v["compared"].as_i64().unwrap()));
     // 读不到 NAS 时不怪照片
-    w.sql("DELETE FROM cache.prints; DELETE FROM dup_done").await;
+    w.sql("DELETE FROM cache.prints; DELETE FROM dup_compared").await;
     w.nas.lock().unwrap().image_down = true;
     assert!(w.scanner.step().await.is_err());
     assert_eq!(w.text("SELECT count(*) AS x FROM cache.prints").await, "0");
@@ -338,7 +368,7 @@ async fn fingerprints_are_disposable() {
     fs::copy(w.dir.path().join("session.json"), dir.path().join("session.json")).unwrap();
     let app = World::open(dir.path(), None).await;
     let mut scanner = Scanner::new(app.clone(), Box::new(FakeAnalyzer::default()));
-    assert_eq!(app.db.call(|c| Ok(c.query_row("SELECT count(*) FROM dup_done", [], |r| r.get::<_, i64>(0))?)).await.unwrap(), 0);
+    assert_eq!(app.db.call(|c| Ok(c.query_row("SELECT count(*) FROM dup_compared", [], |r| r.get::<_, i64>(0))?)).await.unwrap(), 0);
     while scanner.step().await.unwrap() == Next::Again {}
     (w.app, w.scanner) = (app, scanner);
     assert_eq!(w.duplicates().await, "same:2,1");

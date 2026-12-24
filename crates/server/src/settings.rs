@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use recognize::similar::MIN_LIKENESS;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,8 @@ pub struct Settings {
     pub paused: bool,
     /// 识别完成后查找重复和相似的照片，范围与扫描相同
     pub find_duplicates: bool,
+    /// 相似度低于它的照片不提示
+    pub min_similarity: f32,
     /// 删除重复照片前，先让保留的照片加入它所在的相册
     pub inherit_albums: bool,
     /// 每组重复照片至少保留一张
@@ -44,7 +47,7 @@ impl Default for Settings {
         Self {
             high: 0.12, maybe: 0.178, min_area: 0.05, references: 20, small_album: 7, scan_hours: 6,
             window: None, threads: 2, skip_camera: true, since: None, until: None, paused: false,
-            find_duplicates: false, inherit_albums: true, keep_one: true, proxy: String::new(), mirror: String::new(),
+            find_duplicates: false, min_similarity: 0.8, inherit_albums: true, keep_one: true, proxy: String::new(), mirror: String::new(),
         }
     }
 }
@@ -64,6 +67,7 @@ impl Settings {
         ensure!((3..=60).contains(&self.references), "参考图数量应在 3–60 之间");
         ensure!((1..=168).contains(&self.scan_hours), "扫描间隔应在 1–168 小时之间");
         ensure!((1..=8).contains(&self.threads), "线程数应在 1–8 之间");
+        ensure!((MIN_LIKENESS..=1.0).contains(&self.min_similarity), "最低相似度应在 {:.0}–100% 之间", MIN_LIKENESS * 100.0);
         if let Some((a, b)) = &self.window {
             ensure!(is_time(a) && is_time(b) && a != b, "运行时段格式应为 23:00，且起止不同");
         }
@@ -114,6 +118,8 @@ mod tests {
         assert!(Settings::default().validate().is_ok());
         assert!(Settings { high: 0.2, ..Default::default() }.validate().is_err());
         assert!(Settings { high: f32::NAN, ..Default::default() }.validate().is_err());
+        let similarity = |v: f32| Settings { min_similarity: v, ..Default::default() }.validate().is_ok();
+        assert!(similarity(0.6) && similarity(1.0) && !similarity(0.59) && !similarity(1.01) && !similarity(f32::NAN));
         assert!(Settings { window: Some(("24:00".into(), "07:00".into())), ..Default::default() }.validate().is_err());
         let range = |a: &str, b: &str| Settings { since: Some(a.into()), until: Some(b.into()), ..Default::default() }.validate().is_ok();
         assert!(range("2025-01-01", "2025-01-01") && !range("2025-01-02", "2025-01-01"));

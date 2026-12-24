@@ -1,6 +1,6 @@
 //! 用旧版本留下的数据库启动。
 
-use super::duplicates::picture;
+use super::duplicates::{picture, toned};
 use super::*;
 use crate::{duplicates, review};
 
@@ -52,6 +52,27 @@ async fn details_missing_after_an_upgrade_are_fetched_first() {
     w.sync().await;
     assert_eq!((incomplete().await, w.duplicates().await), (false.into(), before));
     assert!(!World::open(w.dir.path(), None).await.sync_now.load(Relaxed));
+}
+
+async fn duplicates_are_compared_again_when_the_rules_change() {
+    let (a, b, d) = (picture(7777), picture(8888), picture(9999));
+    let mut w = World::with_pictures(&[(1, a.clone()), (2, toned(&a)), (3, b.clone()), (4, b.clone()), (201, d.clone()), (202, d)]).await;
+    w.settings(|s| s.min_similarity = 0.6).await;
+    w.sync().await;
+    assert_eq!(w.duplicates().await, "different:2,1 same:202,201 same:4,3");
+    w.app.db.tx(|c| duplicates::dismiss(c, &[201, 202])).await.unwrap();
+    // 第一遍：0.2.4 留下的数据，不到 80% 的没有保存。第二遍：退回去用过一阵。第三遍：以后规则又变了
+    for old in ["CREATE TABLE dup_done (photo_id INTEGER PRIMARY KEY); INSERT INTO dup_done SELECT id FROM photos; DELETE FROM dup_compared",
+        "DELETE FROM dup_compared WHERE photo_id=1", "UPDATE dup_compared SET rules=0"] {
+        w.sql("DELETE FROM dup_pairs WHERE score<0.8").await;
+        w.sql(old).await;
+        w.app = World::open(w.dir.path(), None).await;
+        w.scanner = Scanner::new(w.app.clone(), Box::new(w.analyzed.clone()));
+        assert_eq!(w.duplicates().await, "same:4,3", "已经找到的照常显示");
+        w.scan().await;
+        assert_eq!(w.duplicates().await, "different:2,1 same:4,3", "补上缺少的，看过的不再提示");
+        assert_eq!(w.text("SELECT max(attempts) AS x FROM cache.prints").await, "1", "指纹不用重算");
+    }
 }
 
 }

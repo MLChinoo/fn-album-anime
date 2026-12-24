@@ -14,7 +14,7 @@ use serde_json::json;
 use super::{ApiError, Reply, Shared, bad, ok};
 use crate::app::App;
 use crate::settings::Settings;
-use crate::{suggest, update};
+use crate::{duplicates, suggest, update};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -31,12 +31,12 @@ async fn settings(State(app): Shared) -> Reply {
     Ok(Json(json!(app.db.call(|c| Settings::load(c)).await?)))
 }
 
-/// 如果改成这样的设置，有多少照片要处理。不保存。
+/// 如果改成这样的设置，有多少照片和相似分组要处理。不保存。
 async fn preview(State(app): Shared, Json(s): Json<Settings>) -> Reply {
     s.validate().map_err(bad)?;
     let speed = app.status.lock().unwrap().seconds_per_photo;
-    let (unsorted, pending) = app.db.call(move |c| suggest::count_unsorted(c, &s)).await?;
-    Ok(Json(json!({"unsorted": unsorted, "pending": pending, "seconds_per_photo": speed})))
+    let ((unsorted, pending), duplicates) = app.db.call(move |c| Ok((suggest::count_unsorted(c, &s)?, duplicates::overview(c, &s)?))).await?;
+    Ok(Json(json!({"unsorted": unsorted, "pending": pending, "seconds_per_photo": speed, "duplicates": duplicates})))
 }
 
 async fn save(State(app): Shared, Json(s): Json<Settings>) -> Reply {

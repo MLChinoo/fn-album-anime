@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
+use recognize::similar::COMPARE_VERSION;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -52,7 +53,7 @@ impl Group {
     }
 }
 
-/// 当前范围内需要用户决定的全部分组。
+/// 当前范围内、相似度够高的，需要用户决定的全部分组。
 ///
 /// 还不知道分辨率和是否动态照片的（刚从旧版本升级），等同步补全后才列出，否则建议不可靠。
 /// 质量最好的照片先挑，只收与它直接配对的，不连环传递，免得把渐变的一串图并成一组。
@@ -63,8 +64,8 @@ pub fn groups(c: &Connection, s: &Settings) -> Result<Vec<Group>> {
     let pairs: Vec<(i64, i64, Like)> = c.prepare_cached(&format!("SELECT d.a, d.b, d.kind, d.score, d.overlap FROM dup_pairs d
         JOIN photos pa ON pa.id=d.a JOIN photos pb ON pb.id=d.b
         JOIN photo_info ia ON ia.photo_id=d.a JOIN photo_info ib ON ib.photo_id=d.b
-        WHERE {} AND {} AND NOT EXISTS (SELECT 1 FROM dup_dismissed x WHERE x.a=d.a AND x.b=d.b)", free("pa."), free("pb.")))?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, Like { kind: r.get(2)?, score: r.get(3)?, overlap: r.get(4)? })))?.collect::<Result<_, _>>()?;
+        WHERE d.score>=? AND {} AND {} AND NOT EXISTS (SELECT 1 FROM dup_dismissed x WHERE x.a=d.a AND x.b=d.b)", free("pa."), free("pb.")))?
+        .query_map([s.min_similarity], |r| Ok((r.get(0)?, r.get(1)?, Like { kind: r.get(2)?, score: r.get(3)?, overlap: r.get(4)? })))?.collect::<Result<_, _>>()?;
     let mut items = HashMap::new();
     for id in pairs.iter().flat_map(|p| [p.0, p.1]) {
         if let std::collections::hash_map::Entry::Vacant(v) = items.entry(id) {
@@ -130,19 +131,26 @@ pub fn list(c: &Connection, tier: &str, offset: usize, limit: usize) -> Result<V
 pub fn progress(c: &Connection, s: &Settings) -> Result<Value> {
     let (total, printed, compared, failed): (i64, i64, i64, i64) = c.query_row(&format!("SELECT count(*), count(x.data), ifnull(sum(x.data IS NOT NULL AND d.photo_id IS NOT NULL),0),
             ifnull(sum(x.data IS NULL AND x.attempts>={MAX_ATTEMPTS}),0) FROM photos p LEFT JOIN cache.prints x ON x.photo_id=p.id AND x.uuid=p.uuid
-        LEFT JOIN dup_done d ON d.photo_id=p.id WHERE {}", in_scope(s)), [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        LEFT JOIN dup_compared d ON d.photo_id=p.id AND d.rules>={COMPARE_VERSION} WHERE {}", in_scope(s)), [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
     Ok(json!({"total": total, "printed": printed, "compared": compared, "failed": failed}))
+}
+
+/// 按这样的设置：进度，以及各档有多少组要处理
+pub fn overview(c: &Connection, s: &Settings) -> Result<Value> {
+    let mut out = progress(c, s)?;
+    let groups = groups(c, s)?;
+    let count = |tier: &str| groups.iter().filter(|g| g.tier == tier).count();
+    out["groups"] = json!({"same": count("same"), "cropped": count("cropped"), "different": count("different")});
+    Ok(out)
 }
 
 pub fn summary(c: &Connection) -> Result<Value> {
     let s = Settings::load(c)?;
-    let mut out = progress(c, &s)?;
-    let groups = groups(c, &s)?;
-    let count = |tier: &str| groups.iter().filter(|g| g.tier == tier).count();
+    let mut out = overview(c, &s)?;
     out["enabled"] = s.find_duplicates.into();
     out["inherit_albums"] = s.inherit_albums.into();
     out["keep_one"] = s.keep_one.into();
-    out["groups"] = json!({"same": count("same"), "cropped": count("cropped"), "different": count("different")});
+    out["min_similarity"] = s.min_similarity.into();
     out["incomplete"] = c.prepare("SELECT 1 FROM dup_pairs d JOIN photos p ON p.id IN (d.a, d.b) AND p.gone=0
         WHERE NOT EXISTS (SELECT 1 FROM photo_info i WHERE i.photo_id=p.id)")?.exists([])?.into();
     out["removing"] = c.query_row("SELECT count(*) FROM removals WHERE state IN ('queued','working')", [], |r| r.get::<_, i64>(0))?.into();

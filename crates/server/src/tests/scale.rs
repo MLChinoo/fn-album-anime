@@ -21,7 +21,7 @@ INSERT INTO members SELECT 1111+(id-11651)/540, id FROM photos WHERE id BETWEEN 
 UPDATE photos SET scan='done', anime=0.9, people=1 WHERE id BETWEEN 10001 AND 11650 OR id BETWEEN 11651 AND 22450 AND (id-11651)%540<40 OR id BETWEEN 22451 AND 23000;
 INSERT INTO photo_info SELECT id, 1000, 1000, 1000, 0 FROM photos WHERE id>10000;
 INSERT INTO cache.prints SELECT id, uuid, x'00', 1 FROM photos WHERE m_url<>'';
-INSERT INTO dup_done SELECT id FROM photos;
+INSERT INTO dup_compared SELECT id, 1000 FROM photos;
 INSERT INTO dup_pairs SELECT id, id+1, 'same', 1, 1 FROM photos WHERE id BETWEEN 10001 AND 10400 AND id%2=1;
 ";
 

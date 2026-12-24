@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use anyhow::{Result, bail};
 use fnos::Photos;
 use futures_util::{StreamExt, stream};
-use recognize::similar::{self, Key, Kind, Print, Region};
+use recognize::similar::{self, COMPARE_VERSION, Key, Kind, Print, Region};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::MAX_ATTEMPTS;
@@ -43,10 +43,10 @@ fn print_work(c: &Connection, s: &Settings) -> Result<Vec<Todo>> {
         .query_map([], |r| Ok(Todo { id: r.get(0)?, uuid: r.get(1)?, url: r.get(2)? }))?.collect::<Result<_, _>>()?)
 }
 
-/// 已有指纹、还没比较的照片
+/// 已有指纹、还没按现在的规则比对的照片
 fn compare_work(c: &Connection, s: &Settings) -> Result<Vec<i64>> {
     Ok(c.prepare_cached(&format!("SELECT p.id FROM photos p JOIN cache.prints x ON x.photo_id=p.id AND x.uuid=p.uuid AND x.data IS NOT NULL
-        LEFT JOIN dup_done d ON d.photo_id=p.id WHERE {} AND d.photo_id IS NULL ORDER BY p.taken DESC, p.id DESC", in_scope(s)))?
+        LEFT JOIN dup_compared d ON d.photo_id=p.id AND d.rules>={COMPARE_VERSION} WHERE {} AND d.photo_id IS NULL ORDER BY p.taken DESC, p.id DESC", in_scope(s)))?
         .query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
 }
 
@@ -111,7 +111,7 @@ impl Finder {
         let index = match self.index.take() {
             Some(i) => i,
             None => app.db.call(|c| Ok(c.prepare(&format!("SELECT x.photo_id, substr(x.data,1,{}), d.photo_id IS NOT NULL FROM cache.prints x
-                    JOIN photos p ON p.id=x.photo_id AND p.uuid=x.uuid LEFT JOIN dup_done d ON d.photo_id=p.id WHERE x.data IS NOT NULL", Key::BYTES))?
+                    JOIN photos p ON p.id=x.photo_id AND p.uuid=x.uuid LEFT JOIN dup_compared d ON d.photo_id=p.id AND d.rules>={COMPARE_VERSION} WHERE x.data IS NOT NULL", Key::BYTES))?
                 .query_map([], |r| Ok((r.get(0)?, r.get::<_, Vec<u8>>(1)?, r.get(2)?)))?
                 .collect::<Result<Vec<(i64, Vec<u8>, bool)>, _>>()?.into_iter()
                 .filter_map(|(photo, key, done)| Some(Entry { photo, key: Key::from_bytes(&key)?, done })).collect())).await?,
@@ -167,7 +167,7 @@ impl Finder {
                     .execute(params![a, b, kind, score, overlap])?;
             }
             for id in batch {
-                c.prepare_cached("INSERT OR IGNORE INTO dup_done SELECT id FROM photos WHERE id=?")?.execute([id])?;
+                c.prepare_cached("INSERT OR REPLACE INTO dup_compared SELECT id, ?2 FROM photos WHERE id=?1")?.execute(params![id, COMPARE_VERSION])?;
             }
             Ok(())
         }).await?;

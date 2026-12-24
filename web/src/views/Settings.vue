@@ -18,9 +18,10 @@ const save = () => run(async () => {
   await load()
 }, '已保存')
 const percent = computed({ get: () => Math.round((s.value?.min_area ?? 0) * 1000) / 10, set: (v) => { s.value!.min_area = (v ?? 0) / 100 } })
+const similarity = computed({ get: () => Math.round((s.value?.min_similarity ?? 0) * 100), set: (v) => { s.value!.min_similarity = v / 100 } })
 const setWindow = (i: 0 | 1, v: string | null) => { if (v && s.value?.window) s.value.window[i] = v }
 
-// ---- 扫描范围 ----
+// ---- 扫描范围和最低相似度：先告诉用户改了会怎样 ----
 const day = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 const now = new Date()
 const presets: [string, string | null][] = [
@@ -29,15 +30,25 @@ const presets: [string, string | null][] = [
 const setRange = (since: string | null) => { s.value!.since = since; s.value!.until = null }
 const preview = ref<Preview | null>(null)
 const previewError = ref('')
+/** 按现在选的最低相似度，有多少组要处理 */
+const groups = computed(() => {
+  const d = preview.value?.duplicates
+  if (!d) return ''
+  const more = s.value?.find_duplicates && d.total > d.compared + d.failed
+  return `按这个值有 ${num(Object.values(d.groups).reduce((a, b) => a + b, 0))} 组要处理${more ? '，还没比对完，可能更多' : ''}。`
+})
 let asked = 0
-watch(() => s.value && [s.value.since, s.value.until, s.value.skip_camera].join(), async () => {
-  if (!s.value) return
+let timer = 0
+/** 影响数量的几项；其他项可能正改到一半，用已保存的值 */
+const counted = computed(() => s.value && JSON.stringify({ since: s.value.since, until: s.value.until, skip_camera: s.value.skip_camera, min_similarity: s.value.min_similarity }))
+watch(counted, () => { clearTimeout(timer); timer = window.setTimeout(ask, 150) }) // 拖动滑块时不必每一格都问
+async function ask() {
+  if (!counted.value) return
   const id = ++asked
-  // 只有日期和相机照片影响数量；其他项可能正改到一半，用已保存的值
-  const body = { ...JSON.parse(saved.value), since: s.value.since, until: s.value.until, skip_camera: s.value.skip_camera }
+  const body = { ...JSON.parse(saved.value), ...JSON.parse(counted.value) }
   const [r, error] = await api<Preview>('POST', '/settings/preview', body).then((r) => [r, ''] as const, (e: Error) => [null, e.message] as const)
   if (id === asked) [preview.value, previewError.value] = [r, error]
-})
+}
 
 // ---- 飞牛 ----
 const relogin = ref(false)
@@ -122,6 +133,7 @@ const logout = () => run(async () => { await api('POST', '/logout', {}); await r
       <NFormItem label="识别线程"><div class="field"><NInputNumber v-model:value="s.threads" :min="1" :max="8" class="n" /><span class="muted small">N100 建议用 2。</span></div></NFormItem>
       <h2>查重</h2>
       <NFormItem label="自动查重"><div class="field"><NSwitch v-model:value="s.find_duplicates" /><span class="muted small">识别完成后查找重复和相似的照片。范围跟随上面的“照片日期范围”和“跳过相机照片”，包括已归类的照片。</span></div></NFormItem>
+      <NFormItem label="最低相似度"><div class="field"><NSlider v-model:value="similarity" :min="60" :max="99" :format-tooltip="(v) => `${v}%`" /><span class="muted small num">低于 {{ similarity }}% 的不显示。{{ groups }}调低能多找到一些，也更容易混进不同的图片。</span></div></NFormItem>
       <NFormItem label="保留相册归类"><div class="field"><NSwitch v-model:value="s.inherit_albums" /><span class="muted small">删除前，先让保留的照片加入被删照片所在的相册；加入成功后才删除。</span></div></NFormItem>
       <NFormItem label="每组至少留一张"><div class="field"><NSwitch v-model:value="s.keep_one" /><span class="muted small">关闭后可以把整组照片都移到回收站，每次仍会再确认。</span></div></NFormItem>
       <h2>更新下载</h2>

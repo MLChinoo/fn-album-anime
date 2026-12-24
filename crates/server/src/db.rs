@@ -97,8 +97,11 @@ CREATE TABLE IF NOT EXISTS dup_pairs (
   kind TEXT NOT NULL, score REAL NOT NULL, overlap REAL NOT NULL, PRIMARY KEY (a, b)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS dup_pairs_b ON dup_pairs (b);
--- 已经和其余照片比较过的照片
-CREATE TABLE IF NOT EXISTS dup_done (photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE);
+-- 已经和其余照片比对过的照片。rules 是当时的比对规则，规则变了要重新比对。
+-- 0.2.4 及以前记在 dup_done 表里，不删，退回旧版本时还要用
+CREATE TABLE IF NOT EXISTS dup_compared (
+  photo_id INTEGER PRIMARY KEY REFERENCES photos ON DELETE CASCADE, rules INTEGER NOT NULL
+);
 -- 用户看过并决定都保留的配对，不再提示
 CREATE TABLE IF NOT EXISTS dup_dismissed (
   a INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
@@ -195,7 +198,7 @@ fn attach_cache(c: &Connection, path: &str) -> Result<()> {
     let found: u32 = c.query_row("PRAGMA cache.user_version", [], |r| r.get(0))?;
     if found != PRINT_VERSION {
         // 新文件，或指纹算法变了：以前的比较结果也作废，用户的决定保留
-        c.execute_batch("DROP TABLE IF EXISTS cache.prints; DELETE FROM dup_done; DELETE FROM dup_pairs;")?;
+        c.execute_batch("DROP TABLE IF EXISTS cache.prints; DELETE FROM dup_compared; DELETE FROM dup_pairs;")?;
         c.execute_batch(CACHE)?;
         c.pragma_update(Some("cache"), "user_version", PRINT_VERSION)?;
     }

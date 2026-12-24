@@ -32,7 +32,7 @@ export interface Event { at: number; level: string; message: string }
 export interface DupProgress { total: number; printed: number; compared: number; failed: number }
 export type DupTier = 'same' | 'cropped' | 'different'
 export interface DupSummary extends DupProgress {
-  enabled: boolean; inherit_albums: boolean; keep_one: boolean; groups: Record<DupTier, number>
+  enabled: boolean; min_similarity: number; inherit_albums: boolean; keep_one: boolean; groups: Record<DupTier, number>
   incomplete: boolean; removing: number; remove_error: string | null; phase: string; error: string | null
 }
 export interface DupPhoto {
@@ -44,10 +44,10 @@ export interface DupGroup { tier: DupTier; photos: DupPhoto[] }
 export interface Settings {
   high: number; maybe: number; min_area: number; references: number; small_album: number
   scan_hours: number; window: [string, string] | null; threads: number; skip_camera: boolean; since: string | null; until: string | null; paused: boolean
-  find_duplicates: boolean; inherit_albums: boolean; keep_one: boolean
+  find_duplicates: boolean; min_similarity: number; inherit_albums: boolean; keep_one: boolean
   proxy: string; mirror: string
 }
-export interface Preview { unsorted: number; pending: number; seconds_per_photo: number }
+export interface Preview { unsorted: number; pending: number; seconds_per_photo: number; duplicates: DupProgress & { groups: Record<DupTier, number> } }
 export interface Update {
   current: string; configured: boolean; rollback: string | null; last_failure: unknown
   state: {

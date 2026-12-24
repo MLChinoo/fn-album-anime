@@ -14,6 +14,8 @@ use crate::resize;
 
 /// 指纹算法改变后加一，已存的指纹会全部重算。
 pub const PRINT_VERSION: u32 = 1;
+/// [`align`] 或 [`compare`] 的规则改变后加一，全部照片会重新比对一次，指纹不用重算。
+pub const COMPARE_VERSION: u32 = 1;
 
 /// 整图 255 位指纹的候选上限
 const WHOLE_LIMIT: u32 = 64;
@@ -32,8 +34,8 @@ const HOPELESS: f32 = 0.65;
 const ALIGNED: f32 = 0.85;
 /// 两张图至少要有这么大比例的画面能对上
 const MIN_OVERLAP: f32 = 0.4;
-/// 重合部分的平均相似度低于它，不提示
-const MIN_LIKENESS: f32 = 0.8;
+/// 相似度低于它的不保存，所以也是用户能设置的最低值。再低基本都是构图相近的不同图片
+pub const MIN_LIKENESS: f32 = 0.6;
 /// 重合比例低于它，算裁剪过
 const FULL_FRAME: f32 = 0.985;
 const TILE: usize = 12;
@@ -383,7 +385,7 @@ pub enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Likeness {
     pub kind: Kind,
-    /// 重合部分的平均相似度，0–1
+    /// 重合部分的平均相似度，0–1，不低于 [`MIN_LIKENESS`]
     pub score: f32,
     /// 重合面积占两张图合起来的画面的比例
     pub overlap: f32,
@@ -400,9 +402,9 @@ pub fn compare(outer: &RgbImage, inner: &RgbImage, start: Region) -> Result<Opti
     let scale = (inner.width() as f32 / (start.w * original.width() as f32)).min(inner.height() as f32 / (start.h * original.height() as f32));
     let outer = shrink(original, FINE.min((longest * scale) as u32).max(64))?;
     let (a, b) = (gray(&outer), gray(&inner));
-    let (r, score) = refine(&a, &b, start, 1.5, 4)?;
+    let (r, aligned) = refine(&a, &b, start, 1.5, 4)?;
     let overlap = r.overlap();
-    if score < ALIGNED || overlap < MIN_OVERLAP {
+    if aligned < MIN_LIKENESS || overlap < MIN_OVERLAP {
         return Ok(None);
     }
     let size = |part: f32, whole: usize| ((part * whole as f32).round() as usize).max(8);
@@ -451,16 +453,17 @@ pub fn compare(outer: &RgbImage, inner: &RgbImage, start: Region) -> Result<Opti
             }
         }
     }
-    let likeness = if count == 0 { 0.0 } else { sum / count as f32 };
-    if likeness < MIN_LIKENESS {
-        return Ok(None);
-    }
-    let kind = match overlap >= FULL_FRAME {
+    let mut score = if count == 0 { 0.0 } else { sum / count as f32 };
+    let mut kind = match overlap >= FULL_FRAME {
         true if worst < TILE_DIFFERS => Kind::Same,
         false if worst < CROP_DIFFERS => Kind::Cropped,
         _ => Kind::Different,
     };
-    Ok(Some(Likeness { kind, score: likeness, overlap, worst }))
+    // 小图对得上、放大后对不上的，不能算同一张图；大片留白会让平均值虚高，所以相似度不超过相关系数
+    if aligned < ALIGNED {
+        (score, kind) = (score.min(aligned), Kind::Different);
+    }
+    Ok((score >= MIN_LIKENESS).then_some(Likeness { kind, score, overlap, worst }))
 }
 
 /// 边长 2r+1 的方框平均，边缘只算图内的部分。横竖各做一次
@@ -535,10 +538,33 @@ mod tests {
         assert!(m.kind == Kind::Different && m.score > 0.99, "{m:?}");
     }
 
+    /// 同一张图整体调亮：相似度降低，但仍然找得到
+    #[test]
+    fn toned_copy_scores_lower() {
+        let a = picture(3, 900, 1200);
+        let tone = |k: f32| RgbImage::from_fn(900, 1200, |x, y| Rgb(a.get_pixel(x, y).0.map(|v| (v as f32 * (1.0 - k) + 255.0 * k) as u8)));
+        let scores: Vec<_> = [0.03, 0.06, 0.09].map(|k| check(&a, &tone(k)).unwrap()).into_iter().inspect(|m| assert_eq!(m.kind, Kind::Different)).map(|m| m.score).collect();
+        assert!(scores.is_sorted_by(|a, b| a > b) && scores[0] > 0.9 && (MIN_LIKENESS..0.8).contains(&scores[2]), "{scores:?}");
+        assert_eq!(check(&a, &tone(0.2)), None);
+    }
+
+    /// 差别很淡、但对不齐的两张图，绝不能算几乎相同，否则会被批量删除
+    #[test]
+    fn misaligned_pictures_are_never_the_same() {
+        let faint = |extra: f32| RgbImage::from_fn(400, 400, |x, y| {
+            let (x, y) = (x as f32, y as f32);
+            Rgb([(200.0 + 5.0 * ((x * 0.05).sin() + (y * 0.05).sin()) + extra * (x * 0.11 + y * 0.13).sin()) as u8; 3])
+        });
+        let m = compare(&faint(0.0), &faint(4.0), window(0)).unwrap().unwrap();
+        assert!(m.worst < TILE_DIFFERS && m.overlap > FULL_FRAME, "{m:?}");
+        assert!(m.kind == Kind::Different && m.score < ALIGNED, "{m:?}");
+    }
+
     #[test]
     fn different_and_blank_pictures_never_match() {
         let a = picture(4, 800, 800);
-        for seed in 5..12 {
+        // 编号相差 7 的只是互相错开，不算不同的画面
+        for seed in 5..11 {
             assert_eq!(check(&a, &picture(seed, 800, 800)), None, "{seed}");
         }
         let blank = |v| RgbImage::from_pixel(300, 300, Rgb([v; 3]));
