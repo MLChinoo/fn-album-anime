@@ -165,6 +165,11 @@ impl Db {
         }).await
     }
 
+    /// 放掉缓存的数据（最多约 10 MB），以后用到再读。
+    pub async fn shrink(&self) {
+        let _ = self.call(|c| Ok(c.execute_batch("PRAGMA shrink_memory")?)).await;
+    }
+
     /// 把 WAL 合并回主文件，退出前调用。
     pub async fn close(&self) {
         let _ = self.call(|c| Ok(c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?)).await;

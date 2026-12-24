@@ -29,4 +29,5 @@ webpki-roots = "1.0.12"
 [dev-dependencies]
 ed25519-dalek = "3.0.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+rusqlite = { version = "0.44.0", features = ["hooks"] }
 tempfile = "3.27.0"

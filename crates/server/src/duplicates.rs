@@ -453,14 +453,19 @@ enum Plan {
     Nothing,
     /// 需要先同步
     Stale,
-    Ready { photos: Vec<i64>, canceled: Vec<String> },
+    Ready {
+        photos: Vec<i64>,
+        /// 其中有以前试过、但没确认结果的
+        tried: bool,
+        canceled: Vec<String>,
+    },
 }
 
 fn plan(c: &Connection, delay: i64) -> Result<Plan> {
     let now = db::now();
-    let due: Vec<(i64, String, bool, i64, i64, u32, String)> = c.prepare_cached(&format!("SELECT r.photo_id, r.keep, r.inherit, r.batch, r.created_at, r.attempts, p.name
+    let due: Vec<(i64, String, bool, i64, i64, u32, String, bool)> = c.prepare_cached(&format!("SELECT r.photo_id, r.keep, r.inherit, r.batch, r.created_at, r.attempts, p.name, r.state='working' OR r.error IS NOT NULL
         FROM removals r JOIN photos p ON p.id=r.photo_id WHERE r.state IN ('queued','working') AND r.created_at<=? ORDER BY r.attempts, r.created_at, r.photo_id LIMIT {}", REMOVE_BATCH * 20))?
-        .query_map([now - delay], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect::<Result<_, _>>()?;
+        .query_map([now - delay], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?.collect::<Result<_, _>>()?;
     if due.is_empty() {
         return Ok(Plan::Nothing);
     }
@@ -468,8 +473,8 @@ fn plan(c: &Connection, delay: i64) -> Result<Plan> {
         return Ok(Plan::Stale);
     }
     let end = |photo: i64, state: &str, why: Option<&str>| c.execute("UPDATE removals SET state=?, error=?, updated_at=? WHERE photo_id=?", params![state, why, now, photo]);
-    let (mut photos, mut canceled) = (vec![], vec![]);
-    for (photo, keep, inherit_albums, batch, since, attempts, name) in due {
+    let (mut photos, mut tried, mut canceled) = (vec![], false, vec![]);
+    for (photo, keep, inherit_albums, batch, since, attempts, name, unsure) in due {
         if photos.len() == REMOVE_BATCH {
             break;
         }
@@ -491,27 +496,28 @@ fn plan(c: &Connection, delay: i64) -> Result<Plan> {
         } else if attempts == 0 || photos.is_empty() {
             end(photo, "working", None)?;
             photos.push(photo);
+            tried |= unsure;
             // 失败过的单独重试，避免一张有问题的照片连累整批
             if attempts > 0 {
                 break;
             }
         }
     }
-    Ok(Plan::Ready { photos, canceled })
+    Ok(Plan::Ready { photos, tried, canceled })
 }
 
 /// 执行一批用户确认过的删除，`delay` 秒内的仍可撤销，不处理。返回下次检查前要等的时间，None 表示没有事做。
 pub async fn remove_step(app: &App, delay: i64) -> Result<Option<Duration>> {
     let Some(nas) = app.nas.photos() else { return Ok(None) };
     let _busy = app.nas_busy.lock().await;
-    let (photos, canceled) = match app.db.tx(move |c| plan(c, delay)).await? {
+    let (photos, tried, canceled) = match app.db.tx(move |c| plan(c, delay)).await? {
         Plan::Nothing => return Ok(None),
         Plan::Stale => {
             app.sync_now.store(true, std::sync::atomic::Ordering::Relaxed);
             app.wake.notify_one();
             return Ok(None);
         }
-        Plan::Ready { photos, canceled } => (photos, canceled),
+        Plan::Ready { photos, tried, canceled } => (photos, tried, canceled),
     };
     for name in canceled {
         app.event("warn", format!("没有删除 {name}：要保留的照片已不在图库里")).await;
@@ -519,16 +525,18 @@ pub async fn remove_step(app: &App, delay: i64) -> Result<Option<Duration>> {
     if photos.is_empty() {
         return Ok(None);
     }
-    // 上次可能已经成功但没来得及记录，所以先看哪些还在
     let result = async {
-        let listed = |all: Vec<fnos::Photo>| all.into_iter().map(|p| p.id).collect::<HashSet<_>>();
-        let before = listed(nas.gallery().await?);
-        let left: Vec<i64> = photos.iter().copied().filter(|p| before.contains(p)).collect();
+        let mut left = photos.clone();
+        if tried {
+            // 上次可能已经成功但没来得及记录，先看哪些还在
+            let all = nas.gallery_ids().await?;
+            left.retain(|p| all.contains(p));
+        }
         if left.is_empty() {
             return Ok(HashSet::new());
         }
         nas.recycle(&left).await?;
-        Ok(listed(nas.gallery().await?))
+        nas.gallery_ids().await
     }.await;
     if let Err(NasError::Unauthorized) = &result {
         app.nas.set_expired();

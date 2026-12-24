@@ -5,7 +5,7 @@ mod login;
 pub mod protocol;
 mod tls;
 
-pub use client::{Album, Photo, Photos, TimelineDay};
+pub use client::{Album, Photo, Photos};
 pub use login::{LoginOutcome, login, verify_code};
 pub use tls::fetch_fingerprint;
 

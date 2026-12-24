@@ -24,6 +24,9 @@ const SHUFFLE: &str = "(p.id * 2654435761) % 4294967296";
 pub const UNSORTED: &str = "p.gone=0 AND NOT EXISTS (SELECT 1 FROM members m WHERE m.photo_id=p.id
     AND NOT EXISTS (SELECT 1 FROM writes w WHERE w.photo_id=p.id AND w.album_id=m.album_id))";
 
+/// 相册里的照片。CROSS JOIN 固定为“先相册后照片”的顺序，否则 SQLite 会为每个相册扫描全部照片
+pub const IN_ALBUM: &str = "members m CROSS JOIN photos p ON p.id=m.photo_id";
+
 fn kind_filter(s: &Settings) -> String {
     if s.skip_camera { format!("p.kind NOT IN ({CAMERA_KINDS})") } else { "1".into() }
 }
@@ -62,11 +65,11 @@ fn enabled_albums(c: &Connection) -> Result<Vec<i64>> {
 pub fn reference_work(c: &Connection, s: &Settings) -> Result<Vec<i64>> {
     let mut out = vec![];
     for album in enabled_albums(c)? {
-        let (examined, good): (u32, u32) = c.prepare_cached("SELECT count(*), ifnull(sum(p.anime>=0.5 AND p.people=1),0)
-            FROM members m JOIN photos p ON p.id=m.photo_id WHERE m.album_id=? AND p.gone=0 AND p.scan<>'pending'")?
+        let (examined, good): (u32, u32) = c.prepare_cached(&format!("SELECT count(*), ifnull(sum(p.anime>=0.5 AND p.people=1),0)
+            FROM {IN_ALBUM} WHERE m.album_id=? AND p.gone=0 AND p.scan<>'pending'"))?
             .query_row([album], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let want = s.references.saturating_sub(good).min((s.references * EXAMINE).saturating_sub(examined));
-        out.extend(ids(c, &format!("SELECT p.id FROM members m JOIN photos p ON p.id=m.photo_id
+        out.extend(ids(c, &format!("SELECT p.id FROM {IN_ALBUM}
             WHERE m.album_id=? AND p.gone=0 AND p.scan='pending' AND p.m_url<>'' AND {} ORDER BY p.attempts, {SHUFFLE} LIMIT ?", kind_filter(s)),
             [album, want.into()])?);
     }
@@ -104,12 +107,11 @@ impl References {
         let mut hash = Sha256::new();
         hash.update(s.min_area.to_le_bytes());
         // 只用单人图；同时属于多个角色相册的，说不清画的是谁，不用
-        // CROSS JOIN 固定为“先相册后照片”的顺序，否则 SQLite 会为每个相册扫描全部照片
-        let base = "SELECT pe.id, pe.feature FROM members m CROSS JOIN photos p ON p.id=m.photo_id
+        let base = format!("SELECT pe.id, pe.feature FROM {IN_ALBUM}
             CROSS JOIN people pe ON pe.photo_id=p.id AND pe.area>=?2
             LEFT JOIN writes w ON w.photo_id=p.id AND w.album_id=m.album_id
             WHERE m.album_id=?1 AND p.gone=0 AND p.scan='done' AND p.anime>=0.5 AND p.people=1
-            AND (SELECT count(*) FROM members x JOIN albums a ON a.id=x.album_id AND a.enabled=1 WHERE x.photo_id=p.id)=1";
+            AND (SELECT count(*) FROM members x JOIN albums a ON a.id=x.album_id AND a.enabled=1 WHERE x.photo_id=p.id)=1");
         for album in enabled_albums(c)? {
             for part in [format!("{base} AND w.id IS NULL ORDER BY {SHUFFLE} LIMIT ?3"),
                          format!("{base} AND w.id IS NOT NULL ORDER BY w.updated_at DESC, w.id DESC LIMIT ?3")] {

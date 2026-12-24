@@ -76,10 +76,6 @@ fn claim(c: &Connection, delay: i64) -> Result<Option<Batch>> {
     Ok(Some(Batch { album, create, items }))
 }
 
-async fn members(nas: &Photos, album: i64) -> fnos::Result<HashSet<i64>> {
-    Ok(nas.album_photos(album).await?.iter().map(|p| p.id).collect())
-}
-
 /// 返回相册和写入后其中的照片；飞牛拒绝新建相册时返回原因。
 async fn write(nas: &Photos, batch: &Batch, photos: &[i64]) -> fnos::Result<Result<(Album, HashSet<i64>), String>> {
     let find = async || Ok::<_, Error>(nas.albums().await?.into_iter().find(|a| match &batch.create {
@@ -98,13 +94,13 @@ async fn write(nas: &Photos, batch: &Batch, photos: &[i64]) -> fnos::Result<Resu
         }
     };
     let album_id = album.album_id;
-    let before = members(nas, album_id).await?;
+    let before = nas.album_photos(album_id).await?;
     let missing: Vec<i64> = photos.iter().copied().filter(|p| !before.contains(p)).collect();
     if missing.is_empty() {
         return Ok(Ok((album, before)));
     }
     nas.add_to_album(&album, &missing).await?;
-    let after = members(nas, album_id).await?;
+    let after = nas.album_photos(album_id).await?;
     Ok(Ok((album, after)))
 }
 

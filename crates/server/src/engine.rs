@@ -14,7 +14,7 @@ use crate::duplicates::{self, Finder};
 use crate::settings::Settings;
 use crate::suggest::{self, References};
 use crate::worker::{Analyzer, Reply, WorkerError};
-use crate::{sync, writer};
+use crate::{memory, sync, writer};
 
 const MAX_ATTEMPTS: u32 = 3;
 /// 连续这么多张都处理不了，多半不是图片的问题
@@ -67,7 +67,7 @@ impl Scanner {
                 }
             };
             if idle_since.get_or_insert_with(Instant::now).elapsed() + Duration::from_secs(1) >= IDLE {
-                self.release();
+                self.release().await;
             }
             tokio::select! {
                 _ = self.app.wake.notified() => {}
@@ -76,13 +76,13 @@ impl Scanner {
         }
     }
 
-    fn release(&mut self) {
+    /// 暂时没有事做，把内存还给系统
+    async fn release(&mut self) {
         self.analyzer.release();
         self.refs = None;
         self.finder.release();
-        #[cfg(target_env = "gnu")]
-        // SAFETY: 只是让分配器把空闲内存还给系统
-        unsafe { libc::malloc_trim(0) };
+        self.app.db.shrink().await;
+        memory::trim();
     }
 
     /// 做一件事。返回 Idle 表示暂时没事可做。
@@ -156,7 +156,7 @@ impl Scanner {
                 return Ok(Next::Again);
             }
             if self.finder.release() {
-                self.release(); // 刚刚做完，立即归还内存
+                self.release().await; // 刚刚做完，立即归还内存
             }
         }
         app.force.store(false, Relaxed);

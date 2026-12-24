@@ -5,12 +5,15 @@ use std::time::Duration;
 use reqwest::{RequestBuilder, Response, StatusCode, Url, header};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::protocol::{authx_get, authx_post, sorted_query};
 use crate::{Error, Result, Session, login, tls};
 
 const API: &str = "/p/api/v1";
+/// 每页读多少张照片
+const PAGE: usize = 500;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,11 +93,18 @@ impl Photo {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// 只需要照片编号时用
+#[derive(Deserialize)]
+struct Id {
+    #[serde(alias = "photoId")]
+    id: i64,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TimelineDay {
-    pub year: i32,
-    pub item_count: usize,
+struct TimelineDay {
+    year: i32,
+    item_count: usize,
 }
 
 /// 令牌失效时会自动续期并重试一次，调用方只在续期也失败时收到 [`Error::Unauthorized`]。
@@ -162,56 +172,65 @@ impl Photos {
         Ok(url)
     }
 
-    async fn get(&self, path: &str, params: &[(&str, String)]) -> Result<Value> {
+    /// 读取一个列表
+    async fn get<T: DeserializeOwned>(&self, path: &str, params: &[(&str, String)]) -> Result<Vec<T>> {
         let query = sorted_query(params);
         let mut url = self.url(path)?;
         url.set_query((!query.is_empty()).then_some(&query));
-        unwrap(self.send(self.0.http.get(url).header("authx", authx_get(path, &query))).await?).await
+        items(data(path, &read(self.send(self.0.http.get(url).header("authx", authx_get(path, &query))).await?).await?)?)
     }
 
     /// 翻页直到不足一页；按 id 去重，也防止服务端忽略 offset 时死循环。
-    async fn pages(&self, path: &str, params: &[(&str, String)], page: usize) -> Result<Vec<Photo>> {
+    async fn pages<T: DeserializeOwned>(&self, path: &str, params: &[(&str, String)], id: fn(&T) -> i64) -> Result<Vec<T>> {
         let (mut out, mut seen, mut offset) = (Vec::new(), HashSet::new(), 0);
         loop {
             let mut query = params.to_vec();
-            query.extend([("offset", offset.to_string()), ("limit", page.to_string())]);
-            let batch: Vec<Photo> = items(self.get(path, &query).await?)?;
+            query.extend([("offset", offset.to_string()), ("limit", PAGE.to_string())]);
+            let batch: Vec<T> = self.get(path, &query).await?;
             let (got, before) = (batch.len(), out.len());
             offset += got;
-            out.extend(batch.into_iter().filter(|p| seen.insert(p.id)));
-            if got < page || out.len() == before {
+            out.extend(batch.into_iter().filter(|p| seen.insert(id(p))));
+            if got < PAGE || out.len() == before {
                 return Ok(out);
             }
         }
     }
 
     pub async fn albums(&self) -> Result<Vec<Album>> {
-        items(self.get(&format!("{API}/album/list"), &[
+        self.get(&format!("{API}/album/list"), &[
             ("sort_direction", "desc".into()), ("sort_by", "date_time".into()),
             ("offset", "0".into()), ("limit", "1000".into()),
-        ]).await?)
+        ]).await
     }
 
-    pub async fn album_photos(&self, album_id: i64) -> Result<Vec<Photo>> {
-        self.album_photos_paged(album_id, 500).await
-    }
-
-    pub async fn album_photos_paged(&self, album_id: i64, page: usize) -> Result<Vec<Photo>> {
-        self.pages(&format!("{API}/album/photos"), &[
+    /// 相册里的照片编号
+    pub async fn album_photos(&self, album_id: i64) -> Result<HashSet<i64>> {
+        let photos = self.pages(&format!("{API}/album/photos"), &[
             ("album_id", album_id.to_string()), ("sort_by", "date_time".into()), ("sort_direction", "desc".into()),
-        ], page).await
+        ], |p: &Id| p.id).await?;
+        Ok(photos.into_iter().map(|p| p.id).collect())
     }
 
-    /// 整个图库（含视频）。数量与时间线不符时报错，避免把读漏的照片误当成已删除。
+    /// 整个图库（含视频）
     pub async fn gallery(&self) -> Result<Vec<Photo>> {
-        let days: Vec<TimelineDay> = items(self.get(&format!("{API}/gallery/timeline"), &[]).await?)?;
+        self.everything(|p: &Photo| p.id).await
+    }
+
+    /// 整个图库的编号（含视频）
+    pub async fn gallery_ids(&self) -> Result<HashSet<i64>> {
+        Ok(self.everything(|p: &Id| p.id).await?.into_iter().map(|p| p.id).collect())
+    }
+
+    /// 数量与时间线不符时报错，避免把读漏的照片误当成已删除。
+    async fn everything<T: DeserializeOwned>(&self, id: fn(&T) -> i64) -> Result<Vec<T>> {
+        let days: Vec<TimelineDay> = self.get(&format!("{API}/gallery/timeline"), &[]).await?;
         let total: usize = days.iter().map(|d| d.item_count).sum();
         let (Some(first), Some(last)) = (days.iter().map(|d| d.year).min(), days.iter().map(|d| d.year).max()) else {
             return Ok(vec![]);
         };
         let photos = self.pages(&format!("{API}/gallery/getList"), &[
             ("start_time", format!("{first}:01:01 00:00:00")), ("end_time", format!("{last}:12:31 23:59:59")), ("mode", "index".into()),
-        ], 500).await?;
+        ], id).await?;
         // 读取期间可能有新照片入库，允许少量出入
         if photos.len() + total / 100 + 20 < total {
             return Err(Error::Protocol(format!("图库应有 {total} 项，只读到 {} 项", photos.len())));
@@ -268,7 +287,7 @@ impl Photos {
             .header("authx", authx_post(&path, &body))
             .header(header::CONTENT_TYPE, "application/json")
             .body(body)).await?;
-        unwrap(r).await.map(drop)
+        data(&path, &read(r).await?).map(drop)
     }
 }
 
@@ -294,22 +313,37 @@ fn check_status(r: &Response) -> Result<()> {
     }
 }
 
-async fn unwrap(r: Response) -> Result<Value> {
+async fn read(r: Response) -> Result<impl AsRef<[u8]>> {
     check_status(&r)?;
-    let path = r.url().path().to_owned();
-    let mut body: Value = serde_json::from_slice(&r.bytes().await?)
-        .map_err(|_| Error::Protocol(format!("{path} 返回的不是 JSON")))?;
-    match body["code"].as_i64() {
-        Some(0) => Ok(body["data"].take()),
-        Some(code) => Err(Error::Api { code, msg: body["msg"].as_str().unwrap_or_default().into() }),
+    Ok(r.bytes().await?)
+}
+
+/// 取出响应里的 `data`。先不解析它的内容：出错时格式不定，成功时可能很大
+fn data<'a>(path: &str, body: &'a impl AsRef<[u8]>) -> Result<Option<&'a RawValue>> {
+    #[derive(Deserialize)]
+    struct Reply<'a> {
+        #[serde(default)]
+        code: Value,
+        #[serde(default)]
+        msg: Value,
+        #[serde(borrow)]
+        data: Option<&'a RawValue>,
+    }
+    let r: Reply = serde_json::from_slice(body.as_ref()).map_err(|_| Error::Protocol(format!("{path} 返回的不是 JSON")))?;
+    match r.code.as_i64() {
+        Some(0) => Ok(r.data),
+        Some(code) => Err(Error::Api { code, msg: r.msg.as_str().unwrap_or_default().into() }),
         None => Err(Error::Protocol(format!("{path} 响应缺少 code"))),
     }
 }
 
-fn items<T: DeserializeOwned>(mut data: Value) -> Result<Vec<T>> {
-    let list = if data.is_object() { data["list"].take() } else { data };
-    match list {
-        Value::Null => Ok(vec![]), // 空相册
-        list => serde_json::from_value(list).map_err(|e| Error::Protocol(format!("列表格式不符：{e}"))),
+/// 列表可能在 `list` 里，也可能直接就是 `data`；空相册是 null
+fn items<T: DeserializeOwned>(data: Option<&RawValue>) -> Result<Vec<T>> {
+    #[derive(Deserialize)]
+    struct Page<T> {
+        list: Option<Vec<T>>,
     }
+    let Some(data) = data.map(RawValue::get) else { return Ok(vec![]) };
+    let list = if data.starts_with('{') { serde_json::from_str(data).map(|p: Page<T>| p.list) } else { serde_json::from_str(data) };
+    Ok(list.map_err(|e| Error::Protocol(format!("列表格式不符：{e}")))?.unwrap_or_default())
 }

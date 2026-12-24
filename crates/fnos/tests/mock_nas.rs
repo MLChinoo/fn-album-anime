@@ -158,18 +158,32 @@ type Q = Query<std::collections::HashMap<String, String>>;
 async fn pages_until_short_page() {
     let api = photos(Router::new().route("/p/api/v1/album/photos", get(async |h: HeaderMap, q: Q| {
         assert!(h["authx"].to_str().unwrap().starts_with("nonce=") && h["accesstoken"] == "T");
-        let o: i64 = q["offset"].parse().unwrap();
-        Json(json!({"code": 0, "data": {"list": (o..(o + 2).min(5)).map(|i| json!({"id": i})).collect::<Vec<_>>()}}))
+        let (o, l): (i64, i64) = (q["offset"].parse().unwrap(), q["limit"].parse().unwrap());
+        Json(json!({"code": 0, "data": {"list": (o..(o + l).min(1234)).map(|i| json!({"id": i})).collect::<Vec<_>>()}}))
     }))).await;
-    let ids: Vec<_> = api.album_photos_paged(1, 2).await.unwrap().iter().map(|p| p.id).collect();
-    assert_eq!(ids, [0, 1, 2, 3, 4]);
+    assert_eq!(api.album_photos(1).await.unwrap(), (0..1234).collect());
 }
 
 #[tokio::test]
 async fn ignored_offset_does_not_loop() {
     let api = photos(Router::new().route("/p/api/v1/album/photos",
-        get(async || Json(json!({"code": 0, "data": [{"id": 1}, {"id": 2}]}))))).await;
-    assert_eq!(api.album_photos_paged(1, 2).await.unwrap().len(), 2);
+        get(async |q: Q| Json(json!({"code": 0, "data": (0..q["limit"].parse().unwrap()).map(|i: i64| json!({"photoId": i})).collect::<Vec<_>>()}))))).await;
+    assert_eq!(api.album_photos(1).await.unwrap(), (0..500).collect());
+}
+
+#[tokio::test]
+async fn list_shapes() {
+    let of = async |v: &'static str| photos(Router::new().route("/p/api/v1/album/list", get(async move || v))).await.albums().await;
+    for empty in [r#"{"code":0}"#, r#"{"code":0,"data":null}"#, r#"{"code":0,"data":{"list":null}}"#, r#"{"code":0,"data":{"total":0}}"#, r#"{"code":0,"data":[]}"#] {
+        assert!(of(empty).await.unwrap().is_empty(), "{empty}");
+    }
+    let a = of(r#"{"msg":"", "data": {"total": 1, "list": [{"albumId": 7, "albumName": "初音 \u672a来", "photoCount": 3, "x": [1]}]}, "code": 0}"#).await.unwrap();
+    assert_eq!((a[0].album_id, a[0].album_name.as_str(), a[0].photo_count), (7, "初音 未来", 3));
+    for bad in ["<html>", r#"{"code":0,"data":{"list":[{"name":"没有编号"}]}}"#, r#"{"code":0,"data":"x"}"#] {
+        assert!(matches!(of(bad).await, Err(Error::Protocol(_))), "{bad}");
+    }
+    // 出错时 data 的格式不定
+    assert!(matches!(of(r#"{"code":5,"msg":"不行","data":"x"}"#).await, Err(Error::Api { code: 5, msg }) if msg == "不行"));
 }
 
 #[tokio::test]

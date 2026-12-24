@@ -12,7 +12,7 @@ services:
       PGID: 1001
     volumes:
       - ./data:/data
-    # 识别时约用 500 MB，留出余量；给 NAS 的其他服务留一个核
+    # 识别时约用 400 MB，留出余量；给 NAS 的其他服务留一个核
     mem_limit: 1500m
     cpus: 3
     logging:

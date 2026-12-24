@@ -22,7 +22,7 @@ pub async fn fetch(nas: &Photos) -> fnos::Result<Snapshot> {
     let albums = nas.albums().await?;
     let mut members = Vec::new();
     for a in &albums {
-        members.extend(nas.album_photos(a.album_id).await?.iter().map(|p| (a.album_id, p.id)));
+        members.extend(nas.album_photos(a.album_id).await?.into_iter().map(|photo| (a.album_id, photo)));
     }
     Ok(Snapshot { photos: nas.gallery().await?, albums, members })
 }

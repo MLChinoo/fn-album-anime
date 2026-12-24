@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::app::{App, PendingLogin};
 use crate::settings::Settings;
+use crate::suggest::IN_ALBUM;
 use crate::{auth, db, duplicates, review, suggest, update, web, writer};
 
 type Shared = State<Arc<App>>;
@@ -290,10 +291,10 @@ async fn nas_disconnect(State(app): Shared) -> Reply {
 async fn albums(State(app): Shared) -> Reply {
     let list = app.db.call(|c| {
         let s = Settings::load(c)?;
-        Ok(c.prepare("SELECT a.id, a.name, a.photo_count, a.enabled, (SELECT count(*) FROM members m JOIN photos p ON p.id=m.photo_id
-                WHERE m.album_id=a.id AND p.gone=0 AND p.scan='done' AND p.anime>=0.5 AND p.people=1),
-                (SELECT m.photo_id FROM members m JOIN photos p ON p.id=m.photo_id WHERE m.album_id=a.id AND p.gone=0 ORDER BY p.taken DESC LIMIT 1)
-            FROM albums a WHERE a.gone=0 ORDER BY a.photo_count DESC, a.name")?
+        Ok(c.prepare(&format!("SELECT a.id, a.name, a.photo_count, a.enabled,
+                (SELECT count(*) FROM {IN_ALBUM} WHERE m.album_id=a.id AND p.gone=0 AND p.scan='done' AND p.anime>=0.5 AND p.people=1),
+                (SELECT m.photo_id FROM {IN_ALBUM} WHERE m.album_id=a.id AND p.gone=0 ORDER BY p.taken DESC LIMIT 1)
+            FROM albums a WHERE a.gone=0 ORDER BY a.photo_count DESC, a.name"))?
             .query_map([], |r| {
                 let (count, refs): (i64, i64) = (r.get(2)?, r.get(4)?);
                 Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "photo_count": count, "enabled": r.get::<_, bool>(3)?,

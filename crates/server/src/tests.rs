@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path as UrlPath, Query, State};
@@ -58,6 +58,10 @@ struct FakeNas {
     image_down: bool,
     /// 还没有缩略图的照片
     no_thumb: HashSet<i64>,
+    /// 整个图库被读了几遍
+    reads: usize,
+    /// 照做了，但回应没有送到
+    lose_reply: bool,
 }
 
 type Fake = Arc<Mutex<FakeNas>>;
@@ -97,7 +101,8 @@ async fn fake_nas() -> (Fake, Endpoint) {
         }))
         .route("/p/api/v1/gallery/timeline", get(async |State(n): State<Fake>| good(json!({"list": [{"year": 2026, "itemCount": n.lock().unwrap().photos.len()}]}))))
         .route("/p/api/v1/gallery/getList", get(async |State(n): State<Fake>, q: Q| {
-            let n = n.lock().unwrap();
+            let mut n = n.lock().unwrap();
+            n.reads += usize::from(q["offset"] == "0");
             page(n.photos.keys().copied().collect(), &n, &q)
         }))
         .route("/p/api/v1/gallery/addTo/album", post(async |State(n): State<Fake>, Json(b): Json<Value>| {
@@ -144,7 +149,7 @@ async fn fake_nas() -> (Fake, Endpoint) {
                 let x = from.remove(&id).unwrap();
                 to.insert(id, x);
             }
-            good(Value::Null)
+            if n.lose_reply { StatusCode::BAD_GATEWAY.into_response() } else { good(Value::Null) }
         }))
         .route("/img/{id}", get(async |State(n): State<Fake>, UrlPath(id): UrlPath<i64>| {
             let n = n.lock().unwrap();
@@ -306,6 +311,22 @@ impl World {
         self.app.db.tx(move |c| crate::review::decide_photo(c, photo, albums)).await.unwrap()
     }
 }
+
+/// 接近真实图库的数据：2.3 万张照片，大多是范围外的旧照片，或相册里用不着识别的；130 个角色相册，多数很小、凑不够参考图。
+/// 编号从 10001 开始：先是 110 个小相册（各 15 张），再是 20 个大相册（各 540 张），然后是未归类的新照片和旧照片。
+const FULL_SIZE: &str = "
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<130)
+    INSERT INTO albums (id, name, photo_count, enabled) SELECT 1000+i, '相册'||i, iif(i<=110, 15, 540), 1 FROM n;
+WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<23299)
+    INSERT INTO photos (id, uuid, name, kind, taken, m_url, s_url) SELECT 10001+i, 'u'||i, i||'.jpg', 'jpeg', iif(i<13000, 2025, 2018)||':01:01 00:00:00', 'm', 's' FROM n;
+INSERT INTO members SELECT 1001+(id-10001)/15, id FROM photos WHERE id BETWEEN 10001 AND 11650;
+INSERT INTO members SELECT 1111+(id-11651)/540, id FROM photos WHERE id BETWEEN 11651 AND 22450;
+UPDATE photos SET scan='done', anime=0.9, people=1 WHERE id BETWEEN 10001 AND 11650 OR id BETWEEN 11651 AND 22450 AND (id-11651)%540<40 OR id BETWEEN 22451 AND 23000;
+INSERT INTO photo_info SELECT id, 1000, 1000, 1000, 0 FROM photos WHERE id>10000;
+INSERT INTO cache.prints SELECT id, uuid, x'00', 1 FROM photos WHERE m_url<>'';
+INSERT INTO dup_done SELECT id FROM photos;
+INSERT INTO dup_pairs SELECT id, id+1, 'same', 1, 1 FROM photos WHERE id BETWEEN 10001 AND 10400 AND id%2=1;
+";
 
 macro_rules! test {
     ($($(#[$attr:meta])* async fn $name:ident() $body:block)*) => {$(
@@ -845,30 +866,47 @@ async fn daily_backup_is_usable_and_limited() {
     assert_eq!(c.query_row("SELECT count(*) FROM albums", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
 }
 
+/// 网页和后台会反复执行的查询，在真实规模的图库里也必须很轻。数的是 SQLite 执行的步数，不受机器快慢影响。
+async fn repeated_queries_stay_cheap_in_a_full_size_library() {
+    let mut w = World::new(&[]).await;
+    w.scan().await;
+    w.sql(FULL_SIZE).await;
+    w.settings(|s| (s.since, s.find_duplicates) = (Some("2025-01-01".into()), true)).await;
+    let steps = Arc::new(AtomicU64::new(0));
+    let count = steps.clone();
+    w.app.db.call(move |c| Ok(c.progress_handler(100, Some(move || { count.fetch_add(100, Relaxed); false }))?)).await.unwrap();
+
+    let url = listen(api::router(w.app.clone())).await;
+    let r = client().post(format!("{url}/api/setup")).header("content-type", "application/json").body(json!({"password": "long enough"}).to_string()).send().await.unwrap();
+    let cookie = r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let mut slow = vec![];
+    for path in ["/state", "/tasks", "/albums", "/review", "/review/photos?tier=unknown", "/duplicates", "/duplicates/groups?tier=same", "/settings", "/events", "/writes", "/update"] {
+        steps.store(0, Relaxed);
+        assert_eq!(client().get(format!("{url}/api{path}")).header("cookie", &cookie).send().await.unwrap().status().as_u16(), 200, "{path}");
+        slow.push((path, steps.load(Relaxed)));
+    }
+    steps.store(0, Relaxed);
+    assert_eq!(w.scanner.step().await.unwrap(), Next::Idle);
+    slow.push(("后台检查一次", steps.load(Relaxed)));
+    println!("{slow:?}");
+    slow.retain(|(_, n)| *n > 3_000_000); // 现在最多约 170 万，即把全部照片数两三遍
+    assert!(slow.is_empty(), "太慢：{slow:?}");
+}
+
 /// 与真实图库同等规模。手动运行：cargo test --release -p server -- --ignored --nocapture
 #[ignore]
 async fn full_size_library() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = World::open(dir.path(), None).await;
+    let w = World::new(&[]).await;
+    w.sql(FULL_SIZE).await;
+    w.settings(|s| s.since = Some("2025-01-01".into())).await;
+    let app = &w.app;
     app.db.tx(|c| {
-        for a in 1..=113 {
-            c.execute("INSERT INTO albums VALUES (?,?,97,1,0)", (a, format!("角色{a}")))?;
-        }
-        for id in 1..=25_000i64 {
-            let scan = if id <= 21_000 { "done" } else { "pending" };
-            c.execute("INSERT INTO photos (id,uuid,name,kind,taken,m_url,s_url,scan,anime,people) VALUES (?1,'u','n','jpeg',?3,'m','s',?2,0.9,1)", (id, scan, format!("{}:01:01 00:00:00", 2017 + id % 10)))?;
-            if id <= 11_000 {
-                c.execute("INSERT INTO members VALUES (?,?)", (id % 113 + 1, id))?;
-            }
-            if scan == "done" && (id <= 2_500 || id > 11_000) {
-                let f = feature((id % 113 + 1) as usize, (id % 17) as f32 / 100.0);
-                c.execute("INSERT INTO people (photo_id,bbox,area,score,feature) VALUES (?,'[]',0.3,0.9,?)", (id, db::feature_blob(&f)))?;
-            }
+        for id in c.prepare("SELECT id FROM photos WHERE scan='done' AND id>10000")?.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()? {
+            let f = feature((id % 113 + 1) as usize, (id % 17) as f32 / 100.0);
+            c.execute("INSERT INTO people (photo_id,bbox,area,score,feature) VALUES (?,'[]',0.3,0.9,?)", (id, db::feature_blob(&f)))?;
         }
         Ok(())
     }).await.unwrap();
-    let s = Settings { since: Some("2025-01-01".into()), ..Default::default() };
-    app.db.tx(move |c| s.save(c)).await.unwrap();
     macro_rules! time {
         ($what:literal, $e:expr) => {{ let t = std::time::Instant::now(); let r = $e; println!("{}：{:?}", $what, t.elapsed()); r }};
     }
@@ -876,7 +914,7 @@ async fn full_size_library() {
     time!("全部重排", crate::suggest::rank_all(&app.db, Arc::new(refs)).await.unwrap());
     time!("重新推导", app.db.tx(|c| crate::suggest::derive_all(c, &Settings::load(c)?)).await.unwrap());
     time!("取下一张参考图", app.db.call(|c| crate::suggest::reference_work(c, &Settings::load(c)?)).await.unwrap());
-    time!("取下一张待识别", app.db.call(|c| crate::suggest::next_unsorted(c, &Settings::load(c)?)).await.unwrap()).unwrap();
+    time!("取下一张待识别", app.db.call(|c| crate::suggest::next_unsorted(c, &Settings::load(c)?)).await.unwrap());
     time!("统计未归类", app.db.call(|c| crate::suggest::count_unsorted(c, &Settings::load(c)?)).await.unwrap());
     let summary = time!("审核概况", app.db.call(|c| crate::review::summary(c)).await.unwrap());
     time!("逐张列表", app.db.call(|c| crate::review::list(c, "maybe", "", 0, 60)).await.unwrap());
@@ -1296,6 +1334,26 @@ async fn deletion_survives_restart_and_lost_replies() {
     while engine::write_or_remove(&app).await.unwrap().is_zero() {}
     assert!(w.log().is_empty(), "不重复删除");
     assert_eq!(w.text("SELECT state||p.gone AS x FROM removals JOIN photos p ON p.id=photo_id").await, "done1");
+}
+
+async fn deletion_rereads_the_gallery_only_when_unsure() {
+    let (a, b) = (picture(7777), picture(8888));
+    let mut w = World::with_pictures(&[(1, a.clone()), (2, a.clone()), (3, b.clone()), (4, b.clone())]).await;
+    w.sync().await;
+    let reads = |w: &World| std::mem::take(&mut w.nas.lock().unwrap().reads);
+    reads(&w);
+    w.resolve(&[(&[2, 1], &[1])]).await.unwrap();
+    w.work().await;
+    assert_eq!((w.bin(), reads(&w)), (vec![1], 1), "删除后核对一遍即可");
+
+    // 飞牛已经照做，但回应丢了：先核对，不重复提交
+    w.nas.lock().unwrap().lose_reply = true;
+    w.resolve(&[(&[4, 3], &[3])]).await.unwrap();
+    w.work().await;
+    assert_eq!(w.text("SELECT state||attempts AS x FROM removals WHERE photo_id=3").await, "queued0");
+    w.work().await;
+    assert_eq!((w.log().len(), w.bin(), reads(&w)), (2, vec![1, 3], 1));
+    assert_eq!(w.text("SELECT state AS x FROM removals WHERE photo_id=3").await, "done");
 }
 
 async fn deletion_stops_when_it_cannot_be_right() {

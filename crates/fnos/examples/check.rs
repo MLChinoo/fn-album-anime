@@ -21,7 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|p| p.category == "photo" && (p.medium_url().is_none() || p.small_url().is_none() || p.uuid.is_empty())).count());
     let photos = api.album_photos(albums[0].album_id).await?;
     println!("第一个相册：列表 {} 张，标称 {} 张", photos.len(), albums[0].photo_count);
-    let (bytes, kind) = api.image(photos[0].medium_url().ok_or("没有缩略图")?).await?;
+    let (bytes, kind) = api.image(gallery.iter().find_map(|p| p.medium_url()).ok_or("没有缩略图")?).await?;
     println!("缩略图 {} 字节，{kind}", bytes.len());
     Ok(())
 }

@@ -1,4 +1,4 @@
-//! 识别子进程。模型约占 500 MB 内存，因此只在需要时启动，空闲后退出以全部释放。
+//! 识别子进程。约占 340 MB 内存，因此只在需要时启动，空闲后退出以全部释放。
 //!
 //! 协议：每帧为 4 字节小端长度 + 内容。启动完成后先发一帧 `{"ready":true}`，
 //! 之后每收到一张图片回复一帧 [`Reply`]。
@@ -16,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
 
-use crate::paths;
+use crate::{memory, paths};
 
 const MAX_FRAME: usize = 64 << 20;
 
@@ -115,6 +115,7 @@ pub fn main(threads: usize) -> Result<()> {
     let runtime = recognize::Runtime::load(&paths::bundle().join(bundle::RUNTIME))?;
     let manifest = bundle::Manifest::read_trusted(&paths::bundle())?;
     let mut models = recognize::Models::load(&runtime, |name| paths::model(&manifest, name), threads)?;
+    memory::trim(); // 加载模型时用过的临时内存
     let (mut input, mut output) = (std::io::stdin().lock(), std::io::stdout().lock());
     let mut send = |bytes: &[u8]| -> Result<()> {
         output.write_all(&(bytes.len() as u32).to_le_bytes())?;
@@ -136,7 +137,7 @@ pub fn main(threads: usize) -> Result<()> {
         input.read_exact(&mut image)?;
         let reply = match recognize::decode(&image) {
             Err(e) => Reply::BadImage(format!("{e:#}")),
-            Ok(_) => Reply::Done(models.analyze(&image)?),
+            Ok(image) => Reply::Done(models.analyze(&image)?),
         };
         send(&serde_json::to_vec(&reply)?)?;
     }

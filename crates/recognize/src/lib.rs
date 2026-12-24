@@ -73,16 +73,17 @@ impl Models {
                 .with_intra_threads(threads).map_err(ort_err)?
                 // 三个模型各有一组线程、轮流工作，默认会空转等待。在 N100 上空转特别久，会拖慢一倍
                 .with_intra_op_spinning(false).map_err(ort_err)?
+                // 默认会一直占着用过的最大内存，三个模型合计多占 100 多 MB；关掉后速度和结果都不变
+                .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()]).map_err(ort_err)?
+                .with_memory_pattern(false).map_err(ort_err)?
                 .commit_from_file(locate(name)).map_err(ort_err)
                 .with_context(|| format!("无法加载模型 {name}"))
         };
         Ok(Self { feature: open(MODEL_FEATURE)?, person: open(MODEL_PERSON)?, real: open(MODEL_REAL)? })
     }
 
-    pub fn analyze(&mut self, encoded: &[u8]) -> Result<Analysis> {
-        let image = decode(encoded)?;
-        let anime = self.anime_score(&image)?;
-        Ok(Analysis { anime, people: self.people(&image)? })
+    pub fn analyze(&mut self, image: &RgbImage) -> Result<Analysis> {
+        Ok(Analysis { anime: self.anime_score(image)?, people: self.people(image)? })
     }
 
     pub fn anime_score(&mut self, image: &RgbImage) -> Result<f32> {
