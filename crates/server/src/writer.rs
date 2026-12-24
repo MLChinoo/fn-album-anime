@@ -1,6 +1,7 @@
 //! 把用户确认过的照片加入飞牛相册。
 //!
 //! 每批：标记 writing → 读相册（跳过已在其中的）→ 写入 → 回读核对。
+//! 用户新建的角色先在 albums 里占一行，编号为负；写入时才在飞牛创建相册，然后换成真正的编号。
 //! 崩溃后重启时 writing 会退回 queued；因为写前先读，重做不会重复添加。
 
 use std::collections::HashSet;
@@ -10,6 +11,7 @@ use fnos::{Album, Error, Photos};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db::{self, Db};
+use crate::review;
 
 const BATCH: usize = 50;
 const MAX_ATTEMPTS: u32 = 3;
@@ -21,6 +23,8 @@ pub enum Step {
     /// 没有到时间的写入
     Idle,
     Wrote { album: String, count: usize },
+    /// 飞牛不接受这个相册名，照片已放回审核
+    Refused { album: String, why: String },
     /// 部分或全部失败，稍后重试
     Failed(String),
     /// 连续失败，已停止写入
@@ -30,6 +34,8 @@ pub enum Step {
 
 struct Batch {
     album: i64,
+    /// 还没创建的相册的名字
+    create: Option<String>,
     items: Vec<(i64, i64)>, // (writes.id, photo_id)
 }
 
@@ -66,34 +72,61 @@ fn claim(c: &Connection, delay: i64) -> Result<Option<Batch>> {
     for (id, _) in &items {
         c.execute("UPDATE writes SET state='writing', updated_at=? WHERE id=?", params![db::now(), id])?;
     }
-    Ok(Some(Batch { album, items }))
+    let create = if album < 0 { Some(c.query_row("SELECT name FROM albums WHERE id=?", [album], |r| r.get(0))?) } else { None };
+    Ok(Some(Batch { album, create, items }))
 }
 
 async fn members(nas: &Photos, album: i64) -> fnos::Result<HashSet<i64>> {
     Ok(nas.album_photos(album).await?.iter().map(|p| p.id).collect())
 }
 
-async fn write(nas: &Photos, album_id: i64, photos: &[i64]) -> fnos::Result<(Album, HashSet<i64>)> {
-    let album = nas.albums().await?.into_iter().find(|a| a.album_id == album_id)
-        .ok_or_else(|| Error::Api { code: 0, msg: "相册已不存在".into() })?;
+/// 返回相册和写入后其中的照片；飞牛拒绝新建相册时返回原因。
+async fn write(nas: &Photos, batch: &Batch, photos: &[i64]) -> fnos::Result<Result<(Album, HashSet<i64>), String>> {
+    let find = async || Ok::<_, Error>(nas.albums().await?.into_iter().find(|a| match &batch.create {
+        Some(name) => a.album_name == *name,
+        None => a.album_id == batch.album,
+    }));
+    let album = match (find().await?, &batch.create) {
+        (Some(a), _) => a, // 包括上次已经创建、但没来得及记录的
+        (None, None) => return Err(Error::Api { code: 0, msg: "相册已不存在".into() }),
+        (None, Some(name)) => {
+            match nas.create_album(name, photos).await {
+                Err(Error::Api { msg, .. }) => return Ok(Err(msg)), // 重试也没有用
+                r => r?,
+            }
+            find().await?.ok_or_else(|| Error::Api { code: 0, msg: format!("飞牛报告已创建相册「{name}」，但列表里没有") })?
+        }
+    };
+    let album_id = album.album_id;
     let before = members(nas, album_id).await?;
     let missing: Vec<i64> = photos.iter().copied().filter(|p| !before.contains(p)).collect();
     if missing.is_empty() {
-        return Ok((album, before));
+        return Ok(Ok((album, before)));
     }
     nas.add_to_album(&album, &missing).await?;
     let after = members(nas, album_id).await?;
-    Ok((album, after))
+    Ok(Ok((album, after)))
 }
 
 pub async fn step(db: &Db, nas: &Photos, delay: i64) -> Result<Step> {
     let Some(batch) = db.tx(move |c| claim(c, delay)).await? else { return Ok(Step::Idle) };
     let photos: Vec<i64> = batch.items.iter().map(|x| x.1).collect();
-    let result = write(nas, batch.album, &photos).await;
+    let result = write(nas, &batch, &photos).await;
     db.tx(move |c| finish(c, &batch, result)).await
 }
 
-fn finish(c: &Connection, batch: &Batch, result: fnos::Result<(Album, HashSet<i64>)>) -> Result<Step> {
+/// 相册已经创建：占位的编号换成真正的编号，并作为角色参与识别
+fn adopt(c: &Connection, placeholder: i64, album: &Album) -> Result<()> {
+    c.execute("INSERT INTO albums (id, name, photo_count, enabled) VALUES (?1,?2,?3,1) ON CONFLICT (id) DO UPDATE SET name=?2, gone=0",
+        params![album.album_id, album.album_name, album.photo_count])?;
+    for table in ["writes", "decisions"] {
+        c.execute(&format!("UPDATE OR REPLACE {table} SET album_id=? WHERE album_id=?"), [album.album_id, placeholder])?;
+    }
+    c.execute("DELETE FROM albums WHERE id=?", [placeholder])?;
+    Ok(())
+}
+
+fn finish(c: &Connection, batch: &Batch, result: fnos::Result<Result<(Album, HashSet<i64>), String>>) -> Result<Step> {
     let now = db::now();
     let requeue = |id: i64, error: &str, attempt: bool| c.execute(
         "UPDATE writes SET attempts=attempts+?1, state=CASE WHEN attempts+?1>=?2 THEN 'failed' ELSE 'queued' END, error=?3, updated_at=?4 WHERE id=?5",
@@ -113,18 +146,25 @@ fn finish(c: &Connection, batch: &Batch, result: fnos::Result<(Album, HashSet<i6
             }
             e.to_string()
         }
-        Ok((album, now_in)) => {
+        Ok(Err(why)) => {
+            review::reopen(c, batch.album)?;
+            return Ok(Step::Refused { album: batch.create.clone().unwrap_or_default(), why });
+        }
+        Ok(Ok((album, now_in))) => {
+            if batch.create.is_some() {
+                adopt(c, batch.album, &album)?;
+            }
             let mut done = 0;
             for (id, photo) in &batch.items {
                 if now_in.contains(photo) {
                     c.execute("UPDATE writes SET state='done', error=NULL, updated_at=? WHERE id=?", [now, *id])?;
-                    c.execute("INSERT OR IGNORE INTO members VALUES (?,?)", [batch.album, *photo])?;
+                    c.execute("INSERT OR IGNORE INTO members VALUES (?,?)", [album.album_id, *photo])?;
                     done += 1;
                 } else {
                     requeue(*id, "飞牛报告成功，但回读时照片不在相册里", true)?;
                 }
             }
-            c.execute("UPDATE albums SET photo_count=? WHERE id=?", [now_in.len() as i64, batch.album])?;
+            c.execute("UPDATE albums SET photo_count=? WHERE id=?", [now_in.len() as i64, album.album_id])?;
             if done == batch.items.len() {
                 c.execute("DELETE FROM meta WHERE key='write_failures'", [])?;
                 return Ok(Step::Wrote { album: album.album_name, count: done });

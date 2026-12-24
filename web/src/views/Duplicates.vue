@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { NButton, NModal, NProgress, NSpin, useMessage, type MessageReactive } from 'naive-ui'
 import { computed, nextTick, ref, watch } from 'vue'
-import { api, type DupGroup, type DupPhoto, type DupSummary, type DupTier, type Settings } from '../api'
+import { api, type DupGroup, type DupSummary, type DupTier, type Settings } from '../api'
+import Compare from '../parts/Compare.vue'
 import DuplicateGroup from '../parts/DuplicateGroup.vue'
-import Lightbox from '../parts/Lightbox.vue'
 import { num, offerUndo, phaseText, range, store, usePoll, useRun } from '../store'
 
 const PAGE = 20
@@ -40,8 +40,9 @@ void loadScope(async () => {
 })
 
 const key = (g: DupGroup) => g.photos[0].id
-/** 相机原片和动态照片不能用普通图片代替，必须由用户逐组决定 */
-const careful = (g: DupGroup) => g.photos.some((p) => p.camera || p.live)
+const ids = (g: DupGroup) => g.photos.map((p) => p.id).join()
+/** 相机原片和动态照片不能用普通图片代替；不知道分辨率的比不出好坏。都必须由用户逐组决定 */
+const careful = (g: DupGroup) => g.photos.some((p) => p.camera || p.live || !(p.width * p.height * p.size))
 /** 几乎相同的默认只留第一张；其余由用户决定 */
 const suggest = (g: DupGroup) => new Set(g.tier === 'same' && !careful(g) ? g.photos.slice(1).map((p) => p.id) : [])
 
@@ -53,14 +54,17 @@ async function more(fresh = false) {
   loading.value = true
   const have = fresh ? 0 : groups.value.length
   try {
-    const list = await api<DupGroup[]>('GET', `/duplicates/groups?tier=${tab.value}&offset=${Math.max(0, have - 80)}&limit=${Math.min(have, 80) + PAGE}`)
+    const limit = fresh ? Math.min(Math.max(PAGE, groups.value.length), 100) : Math.min(have, 80) + PAGE
+    const list = await api<DupGroup[]>('GET', `/duplicates/groups?tier=${tab.value}&offset=${Math.max(0, have - 80)}&limit=${limit}`)
     if (ticket !== wanted) return // 已经切换了分类，或有更新的请求
     failure?.destroy()
+    const before = new Map(groups.value.map((g) => [key(g), { ids: ids(g), removed: removed.value.get(key(g))! }]))
     if (fresh) [groups.value, removed.value] = [[], new Map()]
     const seen = new Set(groups.value.flatMap((g) => g.photos.map((p) => p.id)))
     for (const g of list.filter((g) => !g.photos.some((p) => seen.has(p.id)))) {
       groups.value.push(g)
-      removed.value.set(key(g), suggest(g))
+      const old = before.get(key(g))
+      removed.value.set(key(g), old?.ids === ids(g) ? old.removed : suggest(g)) // 重新读取时保留用户已经点选的
     }
   } catch (e) {
     if (ticket !== wanted) return
@@ -70,7 +74,7 @@ async function more(fresh = false) {
     if (ticket === wanted) loading.value = false
   }
 }
-watch(tab, () => { [groups.value, removed.value] = [[], new Map()]; void more(true) })
+watch(tab, () => { viewing.value = null; [groups.value, removed.value] = [[], new Map()]; void more(true) })
 
 function toggle(g: DupGroup, id: number) {
   const set = removed.value.get(key(g))!
@@ -83,9 +87,13 @@ function toggle(g: DupGroup, id: number) {
 }
 
 async function done(list: DupGroup[], batch: number, text: string, seconds: number) {
-  const ids = new Set(list.map(key))
-  groups.value = groups.value.filter((g) => !ids.has(key(g)))
-  offerUndo(batch, text, seconds, () => { void more(true); void refresh() })
+  const gone = new Set(list.map(key))
+  groups.value = groups.value.filter((g) => !gone.has(key(g)))
+  offerUndo(batch, text, seconds, async () => {
+    void refresh()
+    await more(true)
+    if (viewing.value) show(key(list[0])) // 正在对比时回到刚才那组
+  })
   await refresh()
 }
 const send = async (list: DupGroup[]) => {
@@ -115,18 +123,35 @@ const confirm = () => run(async () => {
   try { await send(pending.value) } finally { asking.value = false }
 })
 
-// ---- 放大对比 ----
-const zoom = ref<{ group: DupGroup; photo: DupPhoto } | null>(null)
-const at = computed(() => (zoom.value ? zoom.value.group.photos.indexOf(zoom.value.photo) : -1))
-const open = (g: DupGroup, id: number) => { zoom.value = { group: g, photo: g.photos.find((p) => p.id === id)! } }
+// ---- 并排对比 ----
+/** 正在对比的组；处理完后这个位置就是下一组 */
+const viewing = ref<{ key: number; at: number; start: number } | null>(null)
+const current = computed(() => {
+  const v = viewing.value
+  return v ? groups.value.find((g) => key(g) === v.key) ?? groups.value[Math.min(v.at, groups.value.length - 1)] ?? null : null
+})
+const at = computed(() => (current.value ? groups.value.indexOf(current.value) : -1))
+function show(k: number, start = k) {
+  const i = groups.value.findIndex((g) => key(g) === k)
+  if (i >= 0) viewing.value = { key: k, at: i, start }
+}
+const move = (step: number) => { const g = groups.value[at.value + step]; if (g) show(key(g)) }
+watch([current, at], () => {
+  const v = viewing.value
+  if (!v) return
+  if (!current.value) return void (viewing.value = null) // 这一类全部处理完了
+  if (key(current.value) !== v.key) show(key(current.value))
+  if (at.value >= groups.value.length - 3 && !loading.value && (summary.value?.groups[tab.value] ?? 0) > groups.value.length) void more()
+})
 const list = ref<HTMLElement>()
 async function close() {
-  const id = zoom.value?.photo.id
-  zoom.value = null
+  const id = viewing.value?.start
+  viewing.value = null
   await nextTick()
-  list.value?.querySelector<HTMLElement>(`[data-photo="${id}"] .look`)?.focus()
+  const button = list.value?.querySelector<HTMLElement>(`[data-photo="${id}"] .look`)
+  button?.focus()
+  button?.scrollIntoView({ block: 'nearest' })
 }
-const out = (g: DupGroup, id: number) => removed.value.get(key(g))?.has(id) ?? false
 
 const start = () => run(async () => { await api('POST', '/duplicates/start', {}); await refresh() })
 </script>
@@ -161,25 +186,22 @@ const start = () => run(async () => { await api('POST', '/duplicates/start', {})
       <div v-if="!groups.length" class="empty">
         <NSpin v-if="loading" />
         <template v-else>
-          <h2>{{ { same: '没有几乎相同的照片', cropped: '没有裁剪过的照片', different: '没有局部不同的照片' }[tab] }}</h2>
-          <p class="muted">{{ left > 0 ? '还在查找中。' : summary.enabled ? '新增的照片会自动查重。' : '自动查重已在设置里关闭。' }}</p>
+          <h2>{{ summary.incomplete ? '还缺少照片信息' : { same: '没有几乎相同的照片', cropped: '没有裁剪过的照片', different: '没有局部不同的照片' }[tab] }}</h2>
+          <p v-if="summary.incomplete" class="muted">正在从飞牛读取分辨率和大小，读完后会列出来。</p>
+          <p v-else class="muted">{{ left > 0 ? '还在查找中。' : summary.enabled ? '新增的照片会自动查重。' : '自动查重已在设置里关闭。' }}</p>
         </template>
       </div>
       <div v-else ref="list" class="groups">
         <DuplicateGroup v-for="g in groups" :key="key(g)" :group="g" :removed="removed.get(key(g))!" :inherit="summary.inherit_albums" :busy="busy"
-          @toggle="toggle(g, $event)" @zoom="open(g, $event)" @remove="remove(g)" @keep="keepAll(g)" />
+          @toggle="toggle(g, $event)" @zoom="show(key(g), $event)" @remove="remove(g)" @keep="keepAll(g)" />
         <NButton v-if="summary.groups[tab] > groups.length" class="more" :loading="loading" @click="more()">显示更多</NButton>
       </div>
     </div>
   </template>
 
-  <Lightbox v-if="zoom" :id="zoom.photo.id" :name="zoom.photo.name" :taken="zoom.photo.taken" :first="at === 0" :last="at === zoom.group.photos.length - 1"
-    @close="close" @move="zoom = { group: zoom.group, photo: zoom.group.photos[at + $event] }" @toggle="toggle(zoom.group, zoom.photo.id)">
-    <span class="small num">{{ at + 1 }} / {{ zoom.group.photos.length }}</span>
-    <NButton size="small" :type="out(zoom.group, zoom.photo.id) ? 'primary' : 'error'" @click="toggle(zoom.group, zoom.photo.id)">
-      {{ out(zoom.group, zoom.photo.id) ? '改为保留' : '移到回收站' }}
-    </NButton>
-  </Lightbox>
+  <Compare v-if="current && summary" :group="current" :start="viewing!.start" :removed="removed.get(key(current))!" :inherit="summary.inherit_albums" :busy="busy" :locked="asking"
+    :position="`${at + 1} / ${num(Math.max(summary.groups[tab], groups.length))}`" :first="at === 0" :last="at === groups.length - 1"
+    @close="close" @move="move" @toggle="toggle(current, $event)" @remove="remove(current)" @keep="keepAll(current)" />
 
   <NModal :show="asking" preset="dialog" type="error" :title="everything ? '整组照片都删除？' : `删除 ${amount} 张重复照片？`" positive-text="移到回收站" negative-text="取消"
     :positive-button-props="{ type: 'error' }" :loading="busy" :mask-closable="!busy" @positive-click="confirm(), false"

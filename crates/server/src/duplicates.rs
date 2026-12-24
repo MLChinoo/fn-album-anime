@@ -249,12 +249,13 @@ pub struct Group {
 impl Group {
     /// 只有几乎相同、且不含相机原片和动态照片的组可以批量处理
     fn batchable(&self) -> bool {
-        self.tier == "same" && !self.photos.iter().any(|p| p.camera || p.live)
+        self.tier == "same" && !self.photos.iter().any(|p| p.camera || p.live || p.width * p.height * p.size == 0)
     }
 }
 
 /// 当前范围内需要用户决定的全部分组。
 ///
+/// 还不知道分辨率和是否动态照片的（刚从旧版本升级），等同步补全后才列出，否则建议不可靠。
 /// 质量最好的照片先挑，只收与它直接配对的，不连环传递，免得把渐变的一串图并成一组。
 /// 几乎相同的先单独成组；处理前，其中多余的几张不再重复出现在另外两档里。
 pub fn groups(c: &Connection, s: &Settings) -> Result<Vec<Group>> {
@@ -262,6 +263,7 @@ pub fn groups(c: &Connection, s: &Settings) -> Result<Vec<Group>> {
     let free = |p: &str| format!("{} AND NOT EXISTS (SELECT 1 FROM removals r WHERE r.photo_id=p.id AND r.state IN ('queued','working'))", scope).replace("p.", p);
     let pairs: Vec<(i64, i64, Like)> = c.prepare_cached(&format!("SELECT d.a, d.b, d.kind, d.score, d.overlap FROM dup_pairs d
         JOIN photos pa ON pa.id=d.a JOIN photos pb ON pb.id=d.b
+        JOIN photo_info ia ON ia.photo_id=d.a JOIN photo_info ib ON ib.photo_id=d.b
         WHERE {} AND {} AND NOT EXISTS (SELECT 1 FROM dup_dismissed x WHERE x.a=d.a AND x.b=d.b)", free("pa."), free("pb.")))?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, Like { kind: r.get(2)?, score: r.get(3)?, overlap: r.get(4)? })))?.collect::<Result<_, _>>()?;
     let mut items = HashMap::new();
@@ -342,6 +344,8 @@ pub fn summary(c: &Connection) -> Result<Value> {
     out["inherit_albums"] = s.inherit_albums.into();
     out["keep_one"] = s.keep_one.into();
     out["groups"] = json!({"same": count("same"), "cropped": count("cropped"), "different": count("different")});
+    out["incomplete"] = c.prepare("SELECT 1 FROM dup_pairs d JOIN photos p ON p.id IN (d.a, d.b) AND p.gone=0
+        WHERE NOT EXISTS (SELECT 1 FROM photo_info i WHERE i.photo_id=p.id)")?.exists([])?.into();
     out["removing"] = c.query_row("SELECT count(*) FROM removals WHERE state IN ('queued','working')", [], |r| r.get::<_, i64>(0))?.into();
     out["remove_error"] = c.query_row("SELECT error FROM removals r JOIN photos p ON p.id=r.photo_id AND p.gone=0 WHERE state='failed' ORDER BY updated_at DESC LIMIT 1",
         [], |r| r.get::<_, Option<String>>(0)).optional()?.flatten().into();

@@ -32,6 +32,10 @@ use crate::{api, db, duplicates, writer};
 #[derive(Default)]
 struct FakeNas {
     albums: BTreeMap<i64, BTreeSet<i64>>,
+    /// 相册名，默认“角色N”
+    names: HashMap<i64, String>,
+    /// 拒绝新建相册的原因
+    refuse: Option<&'static str>,
     /// 照片 id → 图片内容（交给假识别程序解读）
     photos: BTreeMap<i64, String>,
     kinds: HashMap<i64, &'static str>,
@@ -64,6 +68,10 @@ fn photo(n: &FakeNas, id: i64) -> Value {
         "additional": {"thumbnail": {"mUrl": format!("/img/{id}"), "sUrl": format!("/img/{id}")}}})
 }
 
+fn album_name(n: &FakeNas, id: i64) -> String {
+    n.names.get(&id).cloned().unwrap_or_else(|| format!("角色{id}"))
+}
+
 fn page(ids: Vec<i64>, n: &FakeNas, q: &Q) -> Response {
     let (o, l): (usize, usize) = (q["offset"].parse().unwrap(), q["limit"].parse().unwrap());
     good(json!({"list": ids.into_iter().skip(o).take(l).map(|i| photo(n, i)).collect::<Vec<_>>()}))
@@ -78,7 +86,7 @@ async fn fake_nas() -> (Fake, Endpoint) {
     let app = Router::new()
         .route("/p/api/v1/album/list", get(async |State(n): State<Fake>| {
             let n = n.lock().unwrap();
-            good(json!({"list": n.albums.iter().map(|(id, p)| json!({"albumId": id, "albumName": format!("角色{id}"), "photoCount": p.len()})).collect::<Vec<_>>()}))
+            good(json!({"list": n.albums.iter().map(|(id, p)| json!({"albumId": id, "albumName": album_name(&n, *id), "photoCount": p.len()})).collect::<Vec<_>>()}))
         }))
         .route("/p/api/v1/album/photos", get(async |State(n): State<Fake>, q: Q| {
             let n = n.lock().unwrap();
@@ -92,7 +100,7 @@ async fn fake_nas() -> (Fake, Endpoint) {
         .route("/p/api/v1/gallery/addTo/album", post(async |State(n): State<Fake>, Json(b): Json<Value>| {
             let mut n = n.lock().unwrap();
             let (album, ids) = (b["album_id"].as_i64().unwrap(), b["ids"].as_array().unwrap().iter().map(|i| i.as_i64().unwrap()).collect::<Vec<_>>());
-            assert_eq!(b["album_name"], format!("角色{album}"));
+            assert_eq!(b["album_name"], album_name(&n, album));
             n.writes.push((album, ids.clone()));
             n.log.push(format!("加入{album}:{ids:?}"));
             if n.reject_writes {
@@ -103,6 +111,21 @@ async fn fake_nas() -> (Fake, Endpoint) {
             }
             good(Value::Null)
         }))
+        .route("/p/api/v1/album/create", post(async |State(n): State<Fake>, Json(b): Json<Value>| {
+            let mut n = n.lock().unwrap();
+            let name = b["album_name"].as_str().unwrap().to_owned();
+            if let Some(why) = n.refuse {
+                return Json(json!({"code": 4014, "msg": why})).into_response();
+            }
+            assert!(!n.albums.keys().any(|a| album_name(&n, *a) == name), "重复创建");
+            let (id, ids) = (n.albums.keys().max().unwrap() + 1, b["ids"].as_array().unwrap().iter().map(|i| i.as_i64().unwrap()).collect::<BTreeSet<_>>());
+            n.log.push(format!("新建{name}:{ids:?}"));
+            n.names.insert(id, name);
+            n.albums.insert(id, ids);
+            good(json!({"albumId": id}))
+        }))
+        .route("/big/o/{uuid}", get(async || ([(header::CONTENT_TYPE, "image/png")], "original")))
+        .route("/heic/o/{uuid}", get(async || ([(header::CONTENT_TYPE, "image/heic")], "original")))
         .route("/p/api/v1/recycle-bin/{action}", post(async |State(n): State<Fake>, UrlPath(action): UrlPath<String>, Json(b): Json<Value>| {
             let mut n = n.lock().unwrap();
             if n.reject_writes {
@@ -271,6 +294,11 @@ impl World {
         self.app.db.tx(move |c| crate::review::decide_group(c, album, accept, hold)).await.unwrap().0
     }
 
+    async fn assign(&self, photos: &'static [i64], albums: &'static [i64], name: &str) -> Result<(i64, usize, bool), &'static str> {
+        let name = name.to_owned();
+        self.app.db.tx(move |c| crate::review::assign(c, photos, albums, &name)).await.unwrap()
+    }
+
     async fn photo(&self, photo: i64, albums: &'static [i64]) -> Option<i64> {
         self.app.db.tx(move |c| crate::review::decide_photo(c, photo, albums)).await.unwrap()
     }
@@ -378,28 +406,95 @@ async fn ignored_photos_can_be_listed_and_put_back() {
     let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.4"), (3, "2:0.4"), (4, "1:0.4")]).await;
     w.scan().await;
     for ids in [&[2][..], &[1, 3]] {
-        w.app.db.tx(move |c| crate::review::mark(c, ids, "ignored")).await.unwrap();
+        w.app.db.tx(move |c| crate::review::ignore(c, ids)).await.unwrap();
     }
-    w.app.db.tx(|c| crate::review::mark(c, &[4], "unknown")).await.unwrap();
     let list = async |w: &World| {
         let (l, n) = w.app.db.call(|c| Ok((crate::review::list(c, "ignored", 0, 60)?, crate::review::summary(c)?["ignored"].clone()))).await.unwrap();
         assert_eq!(n, l.len());
         l.iter().map(|p| p["id"].to_string()).collect::<Vec<_>>().join(" ")
     };
-    assert_eq!(list(&w).await, "3 1 2", "最近忽略的在前，不含其他角色");
+    assert_eq!(list(&w).await, "3 1 2", "最近忽略的在前");
     // 用户在飞牛里自己归类后，不再列出
     w.nas.lock().unwrap().albums.get_mut(&9).unwrap().insert(3);
     w.sync().await;
     assert_eq!(list(&w).await, "1 2");
     assert_eq!(w.app.db.tx(|c| crate::review::unignore(c, &[1, 2, 4, 999])).await.unwrap(), 2);
-    assert_eq!(w.tiers().await, "1=high 2=unknown", "回到原来的分档，标为其他角色的不受影响");
+    assert_eq!(w.tiers().await, "1=high 2=unknown 4=unknown", "回到原来的分档");
     assert_eq!(list(&w).await, "");
+}
+
+async fn new_characters_get_an_album_after_the_undo_window() {
+    let mut w = World::new(&[(1, "5:0"), (2, "5:0.02"), (3, "5:0.03"), (4, "1:0.05 5:0.4"), (5, "6:0")]).await;
+    w.scan().await;
+    assert_eq!(w.tiers().await, "1=unknown 2=unknown 3=unknown 4=high 5=unknown");
+    // 撤销后不留下任何东西
+    let (batch, count, new) = w.assign(&[1, 2], &[], "新人").await.unwrap();
+    assert_eq!((count, new, w.tiers().await), (2, true, "3=unknown 4=high 5=unknown".into()));
+    assert!(matches!(writer::step(&w.app.db, &w.app.nas.photos().unwrap(), 30).await.unwrap(), writer::Step::Idle), "撤销时间内不创建");
+    assert_eq!(w.app.db.tx(move |c| crate::review::undo(c, batch)).await.unwrap(), (2, 0));
+    assert_eq!((w.tiers().await, w.text("SELECT id AS x FROM albums WHERE id<0").await), ("1=unknown 2=unknown 3=unknown 4=high 5=unknown".into(), String::new()));
+    w.write_all().await;
+    assert!(w.log().is_empty());
+
+    // 先后两次输入同一个名字，只建一个相册；多人图可以同时加入已有的角色；其间的同步不影响
+    assert_eq!(w.assign(&[1], &[], " 新人 ").await.unwrap().1, 1);
+    w.sync().await;
+    assert_eq!(w.assign(&[4], &[1], "新人").await.unwrap().1, 1);
+    assert_eq!(w.text("SELECT name AS x FROM albums WHERE gone=0 ORDER BY id").await, "角色1 角色2 角色3 角色9", "建好之前不出现在相册列表里");
+    w.write_all().await;
+    assert_eq!(w.log(), ["新建新人:{1, 4}", "加入1:[4]"]);
+    assert_eq!(w.text("SELECT id||name||enabled||gone||photo_count AS x FROM albums WHERE name='新人'").await, "10新人102");
+    assert_eq!(w.text("SELECT photo_id||'>'||album_id||state AS x FROM writes ORDER BY 1").await, "1>10done 4>10done 4>1done");
+
+    // 新相册立即作为参考，同一角色的其他照片得到建议；再次输入名字时直接加入
+    w.app.refs_dirty.store(true, Relaxed);
+    w.scan().await;
+    assert_eq!((w.tiers().await, w.proposals().await), ("2=maybe 3=maybe 5=unknown".into(), "2>10 3>10".into()));
+    assert_eq!(w.assign(&[2], &[], "新人").await.unwrap().2, false);
+    w.write_all().await;
+    assert_eq!(w.log().last().unwrap(), "加入10:[2]");
+    w.sync().await;
+    assert_eq!(w.tiers().await, "3=maybe 5=unknown");
+
+    for name in ["", "  ", "a\nb", &"长".repeat(41)] {
+        assert!(w.assign(&[5], &[], name).await.is_err());
+    }
+    assert!(w.assign(&[1, 999], &[], "别人").await.is_err(), "已处理过的照片");
+    assert_eq!(w.text("SELECT id AS x FROM albums WHERE id<0").await, "");
+}
+
+async fn new_albums_survive_crashes_and_refusals() {
+    let mut w = World::new(&[(1, "5:0"), (2, "6:0"), (3, "1:0.05")]).await;
+    w.scan().await;
+    // 飞牛已经建好，程序没来得及记录就退出：重启后不重复创建
+    w.assign(&[1], &[], "甲").await.unwrap();
+    {
+        let mut n = w.nas.lock().unwrap();
+        n.names.insert(20, "甲".into());
+        n.albums.insert(20, BTreeSet::new());
+    }
+    w.write_all().await;
+    assert_eq!(w.log(), ["加入20:[1]"]);
+    // 名字被拒绝：不反复重试，放回审核，其他写入照常
+    w.nas.lock().unwrap().refuse = Some("名称不可用");
+    w.assign(&[2], &[], "乙").await.unwrap();
+    w.group(1, &[3], &[]).await;
+    w.write_all().await;
+    assert_eq!((w.tiers().await, w.log().last().unwrap().as_str()), ("2=unknown".into(), "加入1:[3]"));
+    assert_eq!(w.text("SELECT message AS x FROM events WHERE level='error'").await, "飞牛没有创建相册「乙」：名称不可用。照片已放回审核，可以换个名字");
+    assert_eq!(w.text("SELECT id AS x FROM albums WHERE id<0").await, "");
+    // 连不上时保留，恢复后继续
+    w.nas.lock().unwrap().refuse = None;
+    w.assign(&[2], &[], "丙").await.unwrap();
+    w.nas.lock().unwrap().unauthorized = true;
+    engine::write_step(&w.app).await.unwrap();
+    assert_eq!(w.text("SELECT state AS x FROM writes WHERE photo_id=2").await, "queued");
 }
 
 async fn recycling_needs_a_listed_photo_and_can_be_undone() {
     let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.15"), (3, "2:0.4"), (4, "1:0.05 2:0.06")]).await;
     w.scan().await;
-    w.app.db.tx(|c| crate::review::mark(c, &[3], "ignored")).await.unwrap();
+    w.app.db.tx(|c| crate::review::ignore(c, &[3])).await.unwrap();
     let url = listen(api::router(w.app.clone())).await;
     let http = client();
     assert_eq!(http.post(format!("{url}/api/review/photos/2/recycle")).send().await.unwrap().status().as_u16(), 401, "未登录不能删除");
@@ -455,7 +550,7 @@ async fn undo_before_writing_and_not_after() {
     let start = w.tiers().await;
     let a = w.group(1, &[1], &[]).await;
     let b = w.photo(2, &[1, 3]).await.unwrap();
-    let c = w.app.db.tx(|c| crate::review::mark(c, &[3], "ignored")).await.unwrap();
+    let c = w.app.db.tx(|c| crate::review::ignore(c, &[3])).await.unwrap();
     assert_eq!(w.tiers().await, "");
     for batch in [a, b, c] {
         assert_eq!(w.app.db.tx(move |c| crate::review::undo(c, batch)).await.unwrap(), (1, 0));
@@ -731,6 +826,13 @@ async fn api_requires_login_and_same_origin() {
     let (code, _, image) = call("GET", "/photos/1/m", &cookie, Value::Null).await;
     assert_eq!((code, &image[..]), (200, &b"1:0.05"[..]));
     assert_eq!(call("GET", "/photos/12345/m", &cookie, Value::Null).await.0, 404);
+    for (url, want) in [("/big/m/u1", 200), ("/heic/m/u1", 415), ("/img/1", 400)] {
+        w.app.db.call(move |c| Ok(c.execute("UPDATE photos SET m_url=? WHERE id=1", [url])?)).await.unwrap();
+        let (code, _, image) = call("GET", "/photos/1/o", &cookie, Value::Null).await;
+        assert_eq!((code, code != 200 || &image[..] == b"original"), (want, true));
+    }
+    assert_eq!(call("POST", "/review/assign", "", json!({"ids": [1], "name": "甲"})).await.0, 401);
+    assert_eq!(call("POST", "/review/assign", &cookie, json!({"ids": [1], "name": " "})).await.0, 409);
     assert_eq!(call("PUT", "/settings", &cookie, json!({"high": 0.5})).await.0, 400);
     assert_eq!(call("PUT", "/settings", &cookie, json!({"high": 0.1})).await.0, 200);
     assert_eq!(call("POST", "/settings/preview", "", json!({})).await.0, 401);
@@ -975,6 +1077,24 @@ async fn duplicates_follow_the_scan_range() {
     assert!(w.resolve(&[(&[101, 2], &[2])]).await.is_ok());
 }
 
+async fn details_missing_after_an_upgrade_are_fetched_first() {
+    let mut w = World::with_pictures(&[(1, picture(7777)), (2, picture(7777))]).await;
+    w.scan().await;
+    let before = w.duplicates().await;
+    assert!(!before.is_empty());
+    // 从 0.1.5 升级：没有分辨率，也不知道哪些是动态照片
+    w.sql("DELETE FROM photo_info; UPDATE photos SET verdict='unknown' WHERE id=(SELECT min(id) FROM photos)").await;
+    let app = World::open(w.dir.path(), None).await;
+    let incomplete = async || app.db.call(|c| duplicates::summary(c)).await.unwrap()["incomplete"].clone();
+    assert_eq!(incomplete().await, true);
+    assert_eq!(app.db.call(|c| Ok(duplicates::groups(c, &Settings::load(c)?)?.len())).await.unwrap(), 0, "补全之前不能选择");
+    assert!(app.sync_now.load(Relaxed), "不等定时同步");
+    assert_eq!(w.text("SELECT count(*) AS x FROM photos WHERE verdict='unknown'").await, "0", "不再有“其他角色”标记");
+    w.sync().await;
+    assert_eq!((incomplete().await, w.duplicates().await), (false.into(), before));
+    assert!(!World::open(w.dir.path(), None).await.sync_now.load(Relaxed));
+}
+
 async fn live_photos_are_not_deleted_in_bulk() {
     let a = picture(7777);
     let mut w = World::with_pictures(&[(1, a.clone()), (2, a.clone()), (3, picture(8888)), (4, picture(8888))]).await;
@@ -983,6 +1103,14 @@ async fn live_photos_are_not_deleted_in_bulk() {
     assert_eq!(w.duplicates().await, "same:2,1 same:4,3");
     assert!(w.resolve(&[(&[4, 3], &[3]), (&[2, 1], &[1])]).await.is_err());
     assert!(w.resolve(&[(&[2, 1], &[1])]).await.is_ok());
+}
+
+async fn photos_of_unknown_size_are_not_deleted_in_bulk() {
+    let mut w = World::with_pictures(&[(1, picture(7777)), (2, picture(7777)), (3, picture(8888)), (4, picture(8888))]).await;
+    w.nas.lock().unwrap().sizes.insert(1, (0, 0, 0));
+    w.sync().await;
+    assert!(w.resolve(&[(&[4, 3], &[3]), (&[2, 1], &[1])]).await.is_err());
+    assert!(w.resolve(&[(&[4, 3], &[3])]).await.is_ok());
 }
 
 async fn albums_are_inherited_before_deleting() {

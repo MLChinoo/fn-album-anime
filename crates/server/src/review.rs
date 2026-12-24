@@ -105,18 +105,72 @@ pub fn decide_group(c: &Connection, album: i64, accept: &[i64], hold: &[i64]) ->
     Ok((batch, accepted, held))
 }
 
+/// 飞牛允许的相册名长度
+const MAX_NAME: usize = 40;
+
+/// 按名字找相册。没有就先占一行，等过了撤销时间、真正写入时才在飞牛创建。
+fn album_named(c: &Connection, name: &str) -> Result<i64> {
+    if let Some(id) = c.query_row("SELECT id FROM albums WHERE name=? AND (gone=0 OR id<0) ORDER BY id DESC LIMIT 1", [name], |r| r.get(0)).optional()? {
+        return Ok(id);
+    }
+    // gone=1：不出现在相册列表里，也不参与识别
+    Ok(c.query_row("INSERT INTO albums (id, name, gone) SELECT min(ifnull(min(id),0),0)-1, ?, 1 FROM albums RETURNING id", [name], |r| r.get(0))?)
+}
+
+/// 用户输入了角色名：这些照片加入同名相册，没有就新建。`albums` 是同时加入的已有相册。
+/// 返回（批次号，生效的照片数，是否新建）；不符合条件时返回给用户看的原因。
+pub fn assign(c: &Connection, photos: &[i64], albums: &[i64], name: &str) -> Result<Result<(i64, usize, bool), &'static str>> {
+    let name = name.trim();
+    if name.is_empty() || name.encode_utf16().count() > MAX_NAME || name.chars().any(char::is_control) {
+        return Ok(Err("名字不能为空，最多 40 个字"));
+    }
+    let target = album_named(c, name)?;
+    let mut albums = albums.to_vec();
+    if !albums.contains(&target) {
+        albums.push(target);
+    }
+    let (batch, mut count) = (next_batch(c)?, 0);
+    for &p in photos {
+        count += usize::from(settle(c, p, &albums, batch)?);
+    }
+    drop_unused(c)?;
+    Ok(if count > 0 { Ok((batch, count, target < 0)) } else { Err("照片已处理，或所选相册不存在") })
+}
+
+/// 新相册建不成：其中的照片放回审核
+pub fn reopen(c: &Connection, album: i64) -> Result<()> {
+    let photos: Vec<i64> = c.prepare("DELETE FROM writes WHERE album_id=? RETURNING photo_id")?.query_map([album], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    c.execute("DELETE FROM decisions WHERE album_id=?", [album])?;
+    let s = Settings::load(c)?;
+    for p in photos {
+        c.execute("UPDATE photos SET verdict=NULL, verdict_batch=NULL WHERE id=? AND verdict='done'", [p])?;
+        derive(c, p, &s)?;
+    }
+    drop_unused(c)
+}
+
+/// 清理撤销后不再需要创建的相册
+fn drop_unused(c: &Connection) -> Result<()> {
+    c.execute("DELETE FROM albums WHERE id<0 AND NOT EXISTS (SELECT 1 FROM writes w WHERE w.album_id=albums.id)", [])?;
+    Ok(())
+}
+
 /// 逐张确认：用户给出这张图的全部角色，此后不再询问。
 pub fn decide_photo(c: &Connection, photo: i64, albums: &[i64]) -> Result<Option<i64>> {
+    let batch = next_batch(c)?;
+    Ok(settle(c, photo, albums, batch)?.then_some(batch))
+}
+
+fn settle(c: &Connection, photo: i64, albums: &[i64], batch: i64) -> Result<bool> {
     let open = exists(c, "SELECT 1 FROM photos WHERE id=? AND gone=0 AND verdict IS NULL AND tier IS NOT NULL", [photo])?;
     for a in albums {
-        if !exists(c, "SELECT 1 FROM albums WHERE id=? AND gone=0", [a])? {
-            return Ok(None);
+        if !exists(c, "SELECT 1 FROM albums WHERE id=? AND (gone=0 OR id<0)", [a])? {
+            return Ok(false);
         }
     }
     if !open || albums.is_empty() {
-        return Ok(None);
+        return Ok(false);
     }
-    let batch = next_batch(c)?;
     let proposed: Vec<i64> = c.prepare_cached("SELECT album_id FROM proposals WHERE photo_id=?")?
         .query_map([photo], |r| r.get(0))?.collect::<Result<_, _>>()?;
     for a in proposed.iter().filter(|a| !albums.contains(a)) {
@@ -126,7 +180,7 @@ pub fn decide_photo(c: &Connection, photo: i64, albums: &[i64]) -> Result<Option
         decide(c, photo, *a, true, batch)?;
     }
     verdict(c, photo, "done", batch)?;
-    Ok(Some(batch))
+    Ok(true)
 }
 
 fn verdict(c: &Connection, photo: i64, verdict: &str, batch: i64) -> Result<()> {
@@ -134,12 +188,12 @@ fn verdict(c: &Connection, photo: i64, verdict: &str, batch: i64) -> Result<()> 
     derive(c, photo, &Settings::load(c)?)
 }
 
-/// 标记为忽略或未知角色，不再出现在审核列表
-pub fn mark(c: &Connection, photos: &[i64], as_: &str) -> Result<i64> {
+/// 标记为忽略，不再出现在审核列表
+pub fn ignore(c: &Connection, photos: &[i64]) -> Result<i64> {
     let batch = next_batch(c)?;
     for &p in photos {
         if exists(c, "SELECT 1 FROM photos WHERE id=? AND tier IS NOT NULL", [p])? {
-            verdict(c, p, as_, batch)?;
+            verdict(c, p, "ignored", batch)?;
         }
     }
     Ok(batch)
@@ -191,5 +245,6 @@ pub fn undo(c: &Connection, batch: i64) -> Result<(usize, usize)> {
         derive(c, p, &s)?;
         undone += 1;
     }
+    drop_unused(c)?;
     Ok((undone, kept))
 }

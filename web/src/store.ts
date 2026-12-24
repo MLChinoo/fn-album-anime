@@ -1,6 +1,6 @@
 import { useMessage, type MessageReactive } from 'naive-ui'
 import { onUnmounted, reactive, ref } from 'vue'
-import { api, ApiError, whenUnauthorized, type State, type Summary, type Tasks } from './api'
+import { api, ApiError, whenUnauthorized, type DupPhoto, type State, type Summary, type Tasks } from './api'
 
 export const store = reactive({
   state: null as State | null,
@@ -75,6 +75,14 @@ export function offerUndo(undo: Undo['undo'], text: string, seconds: number, res
   undos.value.push({ undo, text, until: Date.now() + seconds * 1000, restore })
 }
 
+/** 刚输入的新角色名：相册要过了撤销时间才创建，在那之前也能选到 */
+export const newNames = ref<string[]>([])
+export function remember(name: string) {
+  newNames.value = [name, ...newNames.value.filter((n) => n !== name)]
+  // 到时相册已经建好、出现在列表里，或者没有建成
+  setTimeout(() => { newNames.value = newNames.value.filter((n) => n !== name) }, 60_000)
+}
+
 // ---- 页面切换 ----
 
 const pages = ['review', 'duplicates', 'albums', 'tasks', 'settings'] as const
@@ -89,6 +97,16 @@ export const time = (s: number) => new Date(s * 1000).toLocaleString('zh-CN', { 
 /** 飞牛给的拍摄时间形如 2026:12:13 19:43:04 */
 export const taken = (s: string) => s.slice(0, 16).replace(/^(\d+):(\d+):/, '$1-$2-')
 export const num = (n: number) => n.toLocaleString('zh-CN')
+
+/** 向下取整到 0.1%，有差别的不显示成 100% */
+const percent = (v: number, exact = false) => `${Math.min(Math.floor(v * 1000) / 10, exact ? 100 : 99.9)}%`
+/** 与建议保留的那张相比有多像 */
+export function likeness({ match: m }: DupPhoto) {
+  if (!m) return '建议保留'
+  if (m.kind === 'same') return `相似度 ${percent(m.score, true)}`
+  if (m.overlap < 0.985) return `画面重合 ${percent(m.overlap)}，重合处 ${percent(m.score)} 相同`
+  return `相似度 ${percent(m.score)}，局部不同`
+}
 
 /** 还要多久，如“约 27 分钟”；速度未知时为空 */
 export function eta(photos: number, secondsEach: number) {

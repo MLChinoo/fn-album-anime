@@ -31,7 +31,7 @@ export interface DupProgress { total: number; printed: number; compared: number;
 export type DupTier = 'same' | 'cropped' | 'different'
 export interface DupSummary extends DupProgress {
   enabled: boolean; inherit_albums: boolean; keep_one: boolean; groups: Record<DupTier, number>
-  removing: number; remove_error: string | null; phase: string; error: string | null
+  incomplete: boolean; removing: number; remove_error: string | null; phase: string; error: string | null
 }
 export interface DupPhoto {
   id: number; name: string; taken: string; kind: string; width: number; height: number; size: number
@@ -82,4 +82,4 @@ export async function api<T = unknown>(method: 'GET' | 'POST' | 'PUT', path: str
   throw new ApiError(r.status, message)
 }
 
-export const image = (id: number, size: 's' | 'm') => `/api/photos/${id}/${size}`
+export const image = (id: number, size: 's' | 'm' | 'o') => `/api/photos/${id}/${size}`

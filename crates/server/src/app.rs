@@ -11,8 +11,9 @@ use tokio::sync::{Notify, Semaphore, watch};
 use crate::auth::Limiter;
 use crate::db::{self, Db};
 use crate::nas::Nas;
+use crate::settings::Settings;
 use crate::update::Updater;
-use crate::writer;
+use crate::{suggest, writer};
 
 pub struct App {
     pub db: Db,
@@ -61,7 +62,7 @@ impl App {
         std::fs::create_dir_all(data.join("backups"))?;
         let db = Db::open(&data.join("app.db"))?;
         let model = manifest.and_then(|m| m.models.get(recognize::MODEL_FEATURE).cloned());
-        db.tx(move |c| {
+        let stale = db.tx(move |c| {
             writer::recover(c)?;
             if db::get::<String>(c, "device_id")?.is_none() {
                 db::set(c, "device_id", &bundle::hex(&rand::random::<[u8; 16]>()))?;
@@ -74,13 +75,20 @@ impl App {
                 }
                 db::set(c, "feature_model", &model)?;
             }
-            Ok(())
+            // 以前可以标记为“其他角色”，现在改成新建角色，放回审核
+            let marked: Vec<i64> = c.prepare("UPDATE photos SET verdict=NULL, verdict_batch=NULL WHERE verdict='unknown' RETURNING id")?
+                .query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            for p in marked {
+                suggest::derive(c, p, &Settings::load(c)?)?;
+            }
+            // 从没有记录分辨率的旧版本升级而来：不等定时同步，立即补全
+            Ok(c.prepare("SELECT 1 FROM photos p WHERE gone=0 AND NOT EXISTS (SELECT 1 FROM photo_info i WHERE i.photo_id=p.id)")?.exists([])?)
         }).await?;
         Ok(Self {
             nas: Nas::open(data.join("session.json")),
             db, data, updater,
             limiter: Mutex::default(), pending_login: Mutex::default(),
-            wake: Notify::new(), sync_now: false.into(), force: false.into(), refs_dirty: true.into(), learned_at: 0.into(),
+            wake: Notify::new(), sync_now: stale.into(), force: false.into(), refs_dirty: true.into(), learned_at: 0.into(),
             nas_busy: Default::default(), image_slots: Semaphore::new(8),
             status: Mutex::default(), exit: watch::Sender::new(None), undo_seconds: 30,
         })

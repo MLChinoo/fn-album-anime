@@ -79,6 +79,12 @@ impl Photo {
         self.additional.thumbnail.m_url.as_deref().filter(|s| !s.is_empty())
     }
 
+    /// 由缩略图地址得到原图地址
+    pub fn original_url(medium_url: &str) -> Option<String> {
+        let (head, uuid) = medium_url.rsplit_once("/m/")?;
+        (!uuid.contains('/')).then(|| format!("{head}/o/{uuid}"))
+    }
+
     pub fn small_url(&self) -> Option<&str> {
         self.additional.thumbnail.s_url.as_deref().filter(|s| !s.is_empty())
     }
@@ -224,6 +230,20 @@ impl Photos {
             return Err(Error::Protocol("缩略图不是图片".into()));
         }
         Ok((r.bytes().await?.to_vec(), kind))
+    }
+
+    /// 读取原图。可能有几十 MB，所以边读边转交，不整个放进内存。
+    pub async fn original(&self, relative_url: &str) -> Result<Response> {
+        let url = self.url(relative_url)?;
+        let authx = authx_get(url.path(), url.query().unwrap_or_default());
+        let r = self.send(self.0.http.get(url).header("authx", authx)).await?;
+        check_status(&r)?;
+        Ok(r)
+    }
+
+    /// 新建普通相册并放入照片。重名会被飞牛拒绝。只能在用户确认之后调用。
+    pub async fn create_album(&self, name: &str, photo_ids: &[i64]) -> Result<()> {
+        self.post("album/create", json!({"album_name": name, "ids": photo_ids, "displayType": 1, "category": 0})).await
     }
 
     /// 写入操作：只能在用户确认之后调用。

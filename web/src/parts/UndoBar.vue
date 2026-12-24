@@ -32,11 +32,14 @@ onUnmounted(() => { clearInterval(timer); removeEventListener('keydown', key) })
 </script>
 
 <template>
-  <div v-if="last" class="undo" role="status">
-    <span class="grow">{{ last.text }}</span>
-    <NButton size="small" type="primary" :loading="busy" @click="undo">撤销<span class="num">（{{ left }}）</span></NButton>
-    <kbd class="keys">Z</kbd>
-  </div>
+  <!-- 放在最外层，全屏对比时也能用 -->
+  <Teleport to="body">
+    <div v-if="last" class="undo" role="status">
+      <span class="grow">{{ last.text }}</span>
+      <NButton size="small" type="primary" :loading="busy" @click="undo">撤销<span class="num">（{{ left }}）</span></NButton>
+      <kbd class="keys">Z</kbd>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -45,6 +48,9 @@ onUnmounted(() => { clearInterval(timer); removeEventListener('keydown', key) })
   display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 10px;
   background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 24px rgb(0 0 0 / .18);
 }
+/* 全屏对比时放在标题栏中间，避免挡住按钮 */
+:global(body:has(> .compare) > .undo) { left: 50%; bottom: auto; top: 6px; padding: 5px 12px; transform: translateX(-50%); box-shadow: none; }
 /* 手机上盖住标题栏，避免挡住底部的操作按钮 */
-@media (max-width: 720px) { .undo { inset: 0 0 auto; width: auto; max-width: none; height: var(--bar); border-radius: 0; border-width: 0 0 1px; box-shadow: none; } }
+@media (max-width: 720px) { .undo { inset: 0 0 auto; width: auto; max-width: none; height: var(--bar); border-radius: 0; border-width: 0 0 1px; box-shadow: none; }
+  :global(body:has(> .compare) > .undo) { left: 0; top: var(--bar); transform: none; } }
 </style>

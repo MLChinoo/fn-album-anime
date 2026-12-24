@@ -2,7 +2,8 @@
 import { NButton, NModal, NSelect, NSpin, useMessage } from 'naive-ui'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { api, image, type Album, type Candidate, type Photo } from '../api'
-import { offerUndo, phaseText, refreshSummary, store, taken, typing, useRun } from '../store'
+import { offerUndo, phaseText, refreshSummary, remember, store, taken, typing, useRun } from '../store'
+import NewCharacter from './NewCharacter.vue'
 import Thumb from './Thumb.vue'
 
 const props = defineProps<{ tier: 'maybe' | 'unknown' | 'ignored' }>()
@@ -28,8 +29,9 @@ async function fetchMore() {
 }
 
 const albums = shallowRef<Album[]>([])
-onMounted(() => { void fetchMore(); void load2(async () => { albums.value = await api<Album[]>('GET', '/albums') }) })
 const { run: load2 } = useRun()
+const loadAlbums = () => load2(async () => { albums.value = await api<Album[]>('GET', '/albums') })
+onMounted(() => { void fetchMore(); void loadAlbums() })
 
 // ---- 图片墙：未识别的照片多，先成批挑出不用管的 ----
 const wall = ref(props.tier !== 'maybe')
@@ -100,10 +102,29 @@ const confirm = () => run(async () => {
   const r = await api<{ batch: number; undo_seconds: number }>('POST', `/review/photos/${p.id}`, { albums: chosen.value })
   await finish([p.id], r.batch, `将加入${names}`, r.undo_seconds)
 })
-const mark = (ids: number[], verdict: 'ignored' | 'unknown') => run(async () => {
+const ignore = (ids: number[]) => run(async () => {
   if (!ids.length) return
-  const r = await api<{ batch: number }>('POST', '/review/mark', { ids, verdict })
-  await finish(ids, r.batch, `${ids.length} 张已标记为${verdict === 'ignored' ? '忽略' : '其他角色'}`, 30)
+  const r = await api<{ batch: number }>('POST', '/review/ignore', { ids })
+  await finish(ids, r.batch, `${ids.length} 张已忽略`, 30)
+})
+
+// ---- 没有对应的相册：输入名字，新建一个 ----
+const naming = ref(false)
+const unnamed = shallowRef<number[]>([]) // 关闭动画期间仍要显示，所以不随 naming 清空
+const also = computed(() => (wall.value ? '' : chosen.value.map((id) => `「${nameOf(id)}」`).join('')))
+function name(ids: number[]) {
+  if (!ids.length) return
+  unnamed.value = ids
+  naming.value = true
+  void loadAlbums()
+}
+const assign = (name: string, both: boolean) => run(async () => {
+  const ids = unnamed.value
+  if (!naming.value) return
+  const r = await api<{ batch: number; count: number; new: boolean; undo_seconds: number }>('POST', '/review/assign', { ids, name, albums: both ? chosen.value : [] })
+  naming.value = false
+  if (r.new) remember(name)
+  await finish(ids, r.batch, `${r.count > 1 ? `${r.count} 张` : ''}将加入${both ? also.value : ''}「${name}」${r.new ? '（新建）' : ''}`, r.undo_seconds)
 })
 
 // ---- 已忽略的放回审核 ----
@@ -131,7 +152,7 @@ const recycle = () => run(async () => {
 })
 
 function key(e: KeyboardEvent) {
-  if (typing(e) || wall.value || !photo.value || asking.value) return
+  if (typing(e) || wall.value || !photo.value || asking.value || naming.value) return
   const button = e.target instanceof HTMLElement ? e.target.closest('button') : null
   const k = e.key.toLowerCase()
   if (k === 'delete') ask()
@@ -141,8 +162,8 @@ function key(e: KeyboardEvent) {
   else if (k === 'enter') {
     if (button && !button.hasAttribute('data-pick')) return // 让当前按钮自己响应
     void confirm()
-  } else if (k === 'i') void mark([photo.value.id], 'ignored')
-  else if (k === 'u') void mark([photo.value.id], 'unknown')
+  } else if (k === 'i') void ignore([photo.value.id])
+  else if (k === 'u') name([photo.value.id])
   else if (/^[1-9]$/.test(k)) {
     const c = people.value.flatMap((p) => p.candidates).find((c) => c.key === Number(k))
     if (!c) return
@@ -169,8 +190,8 @@ onUnmounted(() => { removeEventListener('keydown', key); seen.disconnect() })
       <span class="grow muted small">{{ picked.size ? `已选 ${picked.size} 张` : '点一下选中，点右下角逐张处理' }}</span>
       <NButton v-if="ignored" type="primary" :disabled="!picked.size" :loading="busy" @click="putBack([...picked])">放回审核</NButton>
       <template v-else>
-        <NButton :disabled="!picked.size" :loading="busy" @click="mark([...picked], 'unknown')">是其他角色</NButton>
-        <NButton type="primary" :disabled="!picked.size" :loading="busy" @click="mark([...picked], 'ignored')">忽略</NButton>
+        <NButton :disabled="!picked.size || busy" @click="name([...picked])">新建角色…</NButton>
+        <NButton type="primary" :disabled="!picked.size" :loading="busy" @click="ignore([...picked])">忽略</NButton>
       </template>
     </div>
     <ul class="wall">
@@ -221,21 +242,22 @@ onUnmounted(() => { removeEventListener('keydown', key); seen.disconnect() })
         <p v-if="!p.candidates.length" class="muted small">没有相似的角色</p>
       </div>
       <div class="actions">
-      <NSelect v-model:value="chosen" multiple filterable clearable :options="options" placeholder="搜索其他角色" aria-label="要加入的相册" />
+      <NSelect v-model:value="chosen" multiple filterable clearable :options="options" placeholder="搜索已有的角色" aria-label="要加入的相册" @update:show="$event && loadAlbums()" />
       <NButton type="primary" size="large" block :disabled="!chosen.length" :loading="busy" @click="confirm">
         <span class="long">{{ chosen.length ? `加入${chosen.map((id) => `「${nameOf(id)}」`).join('')}` : '先选择角色' }}</span>
       </NButton>
       <div class="two">
-        <NButton title="这是动漫角色，但没有对应的相册" :disabled="busy" @click="mark([photo.id], 'unknown')">是其他角色</NButton>
-        <NButton title="不需要归类" :disabled="busy" @click="mark([photo.id], 'ignored')">忽略</NButton>
+        <NButton title="还没有这个角色的相册" :disabled="busy" @click="name([photo.id])">新建角色…</NButton>
+        <NButton title="不需要归类" :disabled="busy" @click="ignore([photo.id])">忽略</NButton>
         <NButton type="error" ghost :disabled="busy" @click="ask">删除…</NButton>
       </div>
-      <p class="keys muted small"><kbd>1</kbd>–<kbd>9</kbd> 选角色　<kbd>Enter</kbd> 加入　<kbd>U</kbd> 其他角色　<kbd>I</kbd> 忽略　<kbd>Delete</kbd> 删除　<kbd>←</kbd> <kbd>→</kbd> 前后翻看</p>
+      <p class="keys muted small"><kbd>1</kbd>–<kbd>9</kbd> 选角色　<kbd>Enter</kbd> 加入　<kbd>U</kbd> 新建角色　<kbd>I</kbd> 忽略　<kbd>Delete</kbd> 删除　<kbd>←</kbd> <kbd>→</kbd> 前后翻看</p>
       </div>
       </template>
     </div>
   </section>
 
+  <NewCharacter :show="naming" :count="unnamed.length" :albums="albums" :busy="busy" :also="also" :also-first="people.length > 1" @close="naming = false" @submit="assign" />
   <NModal :show="asking" preset="dialog" type="error" title="删除这张照片？" positive-text="移到回收站" negative-text="取消"
     :positive-button-props="{ type: 'error' }" :loading="busy" :mask-closable="!busy" @positive-click="recycle(), false"
     @negative-click="asking = false" @close="asking = false" @mask-click="asking = false" @esc="asking = false">

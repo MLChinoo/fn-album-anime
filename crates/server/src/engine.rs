@@ -255,6 +255,10 @@ pub async fn write_step(app: &App) -> Result<Duration> {
             app.event("info", format!("已将 {count} 张照片加入「{album}」")).await;
             Duration::ZERO
         }
+        writer::Step::Refused { album, why } => {
+            app.event("error", format!("飞牛没有创建相册「{album}」：{why}。照片已放回审核，可以换个名字")).await;
+            Duration::ZERO
+        }
         writer::Step::Failed(e) => {
             app.event("warn", format!("写入未成功，稍后重试：{e}")).await;
             Duration::from_secs(30)

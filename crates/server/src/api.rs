@@ -61,7 +61,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/review/photos/{id}", post(decide_photo))
         .route("/review/photos/{id}/recycle", post(recycle))
         .route("/review/photos/{id}/restore", post(restore))
-        .route("/review/mark", post(mark))
+        .route("/review/assign", post(assign))
+        .route("/review/ignore", post(ignore))
         .route("/review/unignore", post(unignore))
         .route("/review/undo", post(undo))
         .route("/duplicates", get(duplicates_summary))
@@ -372,22 +373,26 @@ async fn decide_photo(State(app): Shared, Path(id): Path<i64>, Json(f): Json<Pho
 }
 
 #[derive(Deserialize)]
-struct Mark {
+struct Assignment {
     ids: Vec<i64>,
-    verdict: String,
+    #[serde(default)]
+    albums: Vec<i64>,
+    name: String,
 }
 
-async fn mark(State(app): Shared, Json(f): Json<Mark>) -> Reply {
-    if !["ignored", "unknown"].contains(&f.verdict.as_str()) {
-        return Err(bad("标记无效"));
-    }
-    let batch = app.db.tx(move |c| review::mark(c, &f.ids, &f.verdict)).await?;
-    Ok(Json(json!({"batch": batch})))
+async fn assign(State(app): Shared, Json(f): Json<Assignment>) -> Reply {
+    let (batch, count, new) = app.db.tx(move |c| review::assign(c, &f.ids, &f.albums, &f.name)).await?.map_err(|e| ApiError(StatusCode::CONFLICT, e.into()))?;
+    Ok(Json(json!({"batch": batch, "count": count, "new": new, "undo_seconds": app.undo_seconds})))
 }
 
 #[derive(Deserialize)]
 struct Ids {
     ids: Vec<i64>,
+}
+
+async fn ignore(State(app): Shared, Json(f): Json<Ids>) -> Reply {
+    let batch = app.db.tx(move |c| review::ignore(c, &f.ids)).await?;
+    Ok(Json(json!({"batch": batch})))
 }
 
 async fn unignore(State(app): Shared, Json(f): Json<Ids>) -> Reply {
@@ -468,19 +473,33 @@ async fn dismiss_duplicates(State(app): Shared, Json(f): Json<Ids>) -> Reply {
     Ok(Json(json!({"batch": batch, "undo_seconds": app.undo_seconds})))
 }
 
-/// 缩略图由后端代为读取，浏览器接触不到飞牛的令牌。
+/// 浏览器都能显示的格式
+const VIEWABLE: [&str; 5] = ["image/jpeg", "image/png", "image/apng", "image/webp", "image/gif"];
+
+/// 图片由后端代为读取，浏览器接触不到飞牛的令牌。
 async fn photo_image(State(app): Shared, Path((id, size)): Path<(i64, String)>) -> Result<Response, ApiError> {
     let column = match size.as_str() {
         "s" => "s_url",
-        "m" => "m_url",
+        "m" | "o" => "m_url",
         _ => return Err(bad("尺寸无效")),
     };
     let url: String = app.db.call(move |c| Ok(c.query_row(&format!("SELECT {column} FROM photos WHERE id=?"), [id], |r| r.get(0)).optional()?)).await?
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "没有这张照片".into()))?;
     let nas = app.nas.photos().ok_or_else(|| ApiError(StatusCode::BAD_GATEWAY, "没有连接飞牛".into()))?;
     let _slot = app.image_slots.acquire().await.map_err(anyhow::Error::from)?;
+    if size == "o" {
+        let r = nas.original(&fnos::Photo::original_url(&url).ok_or_else(|| bad("没有原图地址"))?).await.map_err(|e| nas_error(&app, e))?;
+        let kind = r.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+        if !VIEWABLE.contains(&kind.as_str()) {
+            return Err(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE, "浏览器不能显示这种格式的原图".into()));
+        }
+        let mut out = Body::from_stream(r.bytes_stream()).into_response();
+        out.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_str(&kind).map_err(anyhow::Error::from)?);
+        out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+        return Ok(out);
+    }
     let (image, kind) = nas.image(&url).await.map_err(|e| nas_error(&app, e))?;
-    let kind = if ["image/jpeg", "image/png", "image/webp", "image/gif"].contains(&kind.as_str()) { kind } else { "application/octet-stream".into() };
+    let kind = if VIEWABLE.contains(&kind.as_str()) { kind } else { "application/octet-stream".into() };
     Ok(([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "private, max-age=86400".into())], image).into_response())
 }
 

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/bundle", "crates/fnos", "crates/launcher", "crates/recognize", "crates/server"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 
 [profile.release]
