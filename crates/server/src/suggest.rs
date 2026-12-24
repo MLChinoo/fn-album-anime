@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use recognize::{Analysis, FEATURE_LEN, Reference, rank};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::db::{self, Db};
@@ -36,12 +36,17 @@ fn in_range(s: &Settings) -> String {
 
 /// 用户设定的扫描范围（日期、是否跳过相机照片）内的照片，包括已归类的；查重用
 pub fn in_scope(s: &Settings) -> String {
-    format!("p.gone=0 AND {} AND {}", kind_filter(s), in_range(s))
+    format!("p.gone=0 AND p.m_url<>'' AND {} AND {}", kind_filter(s), in_range(s))
+}
+
+/// 需要用户决定的照片：范围内、没归类、已有识别结果。读不出来的也算，哪怕什么都没认出来也要列出，不能悄悄漏掉
+fn eligible(s: &Settings) -> String {
+    format!("(p.scan<>'pending' OR p.m_url='') AND p.verdict IS NULL AND {} AND {} AND {UNSORTED}", kind_filter(s), in_range(s))
 }
 
 /// 范围内的未归类照片：总数、其中还没识别的
 pub fn count_unsorted(c: &Connection, s: &Settings) -> Result<(i64, i64)> {
-    Ok(c.query_row(&format!("SELECT count(*), ifnull(sum(p.scan='pending'),0) FROM photos p WHERE {} AND {} AND {UNSORTED}", kind_filter(s), in_range(s)),
+    Ok(c.query_row(&format!("SELECT count(*), ifnull(sum(p.scan='pending' AND p.m_url<>''),0) FROM photos p WHERE {} AND {} AND {UNSORTED}", kind_filter(s), in_range(s)),
         [], |r| Ok((r.get(0)?, r.get(1)?)))?)
 }
 
@@ -62,14 +67,14 @@ pub fn reference_work(c: &Connection, s: &Settings) -> Result<Vec<i64>> {
             .query_row([album], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let want = s.references.saturating_sub(good).min((s.references * EXAMINE).saturating_sub(examined));
         out.extend(ids(c, &format!("SELECT p.id FROM members m JOIN photos p ON p.id=m.photo_id
-            WHERE m.album_id=? AND p.gone=0 AND p.scan='pending' AND {} ORDER BY p.attempts, {SHUFFLE} LIMIT ?", kind_filter(s)),
+            WHERE m.album_id=? AND p.gone=0 AND p.scan='pending' AND p.m_url<>'' AND {} ORDER BY p.attempts, {SHUFFLE} LIMIT ?", kind_filter(s)),
             [album, want.into()])?);
     }
     Ok(out)
 }
 
 pub fn next_unsorted(c: &Connection, s: &Settings) -> Result<Option<i64>> {
-    Ok(ids(c, &format!("SELECT p.id FROM photos p WHERE p.scan='pending' AND {} AND {} AND {UNSORTED}
+    Ok(ids(c, &format!("SELECT p.id FROM photos p WHERE p.scan='pending' AND p.m_url<>'' AND {} AND {} AND {UNSORTED}
         ORDER BY p.attempts, p.taken DESC LIMIT 1", kind_filter(s), in_range(s)), [])?.pop())
 }
 
@@ -165,7 +170,7 @@ pub async fn rank_photos(db: &Db, refs: std::sync::Arc<References>, photos: Vec<
 
 /// 参考库变化后，重排所有未归类照片。
 pub async fn rank_all(db: &Db, refs: std::sync::Arc<References>) -> Result<()> {
-    let todo = db.call(|c| ids(c, &format!("SELECT p.id FROM photos p WHERE p.scan='done' AND p.anime>=0.5 AND {UNSORTED}"), [])).await?;
+    let todo = db.call(|c| ids(c, &format!("SELECT p.id FROM photos p WHERE p.scan='done' AND {UNSORTED}"), [])).await?;
     for chunk in todo.chunks(200) {
         rank_photos(db, refs.clone(), chunk.to_vec()).await?;
     }
@@ -180,7 +185,7 @@ pub fn derive_all(c: &Connection, s: &Settings) -> Result<()> {
     c.execute("UPDATE photos SET people=(SELECT count(*) FROM people WHERE photo_id=photos.id AND area>=?1) WHERE scan='done'", [s.min_area])?;
     c.execute("DELETE FROM proposals", [])?;
     c.execute("UPDATE photos SET tier=NULL WHERE tier IS NOT NULL", [])?;
-    for id in ids(c, &format!("SELECT p.id FROM photos p WHERE p.scan='done' AND p.anime>=0.5 AND p.verdict IS NULL AND {} AND {UNSORTED}", in_range(s)), [])? {
+    for id in ids(c, &format!("SELECT p.id FROM photos p WHERE {}", eligible(s)), [])? {
         derive(c, id, s)?;
     }
     Ok(())
@@ -189,10 +194,10 @@ pub fn derive_all(c: &Connection, s: &Settings) -> Result<()> {
 /// 根据候选和用户已有的决定，更新一张照片的待审核状态。
 pub fn derive(c: &Connection, photo: i64, s: &Settings) -> Result<()> {
     c.prepare_cached("DELETE FROM proposals WHERE photo_id=?")?.execute([photo])?;
-    let eligible: bool = c.prepare_cached(&format!("SELECT EXISTS (SELECT 1 FROM photos p WHERE p.id=? AND p.scan='done'
-        AND p.anime>=0.5 AND p.people>0 AND p.verdict IS NULL AND {} AND {UNSORTED})", in_range(s)))?.query_row([photo], |r| r.get(0))?;
+    let anime: Option<bool> = c.prepare_cached(&format!("SELECT ifnull(p.anime>=0.5, 0) FROM photos p WHERE p.id=? AND {}", eligible(s)))?
+        .query_row([photo], |r| r.get(0)).optional()?;
     let mut tier = None;
-    if eligible {
+    if let Some(anime) = anime {
         let decided: HashMap<i64, bool> = c.prepare_cached("SELECT album_id, accepted FROM decisions WHERE photo_id=?")?
             .query_map([photo], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
         let mut q = c.prepare_cached("SELECT pe.id, k.album_id, k.distance, a.photo_count FROM people pe
@@ -200,7 +205,7 @@ pub fn derive(c: &Connection, photo: i64, s: &Settings) -> Result<()> {
             WHERE pe.photo_id=? AND pe.area>=? AND k.distance<=? ORDER BY pe.id, k.distance")?;
         let rows: Vec<(i64, i64, f32, u32)> = q.query_map(params![photo, s.min_area, s.maybe],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
-        let (mut settled, mut all_high, mut any) = (None, true, false);
+        let (mut settled, mut all_high, mut any) = (None, anime, false); // 可能是实拍的不进高把握，免得被整组加入;
         for (person, album, distance, photos) in rows {
             if settled == Some(person) {
                 continue; // 每个人物只建议最接近的一个角色

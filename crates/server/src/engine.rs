@@ -222,11 +222,12 @@ impl Scanner {
             },
         };
         let gave_up = db.tx(move |c| {
-            c.execute("UPDATE photos SET scan='failed' WHERE id=? AND attempts>=?", params![photo, MAX_ATTEMPTS])?;
-            Ok(c.changes() > 0)
+            let gave_up = c.execute("UPDATE photos SET scan='failed' WHERE id=? AND attempts>=?", params![photo, MAX_ATTEMPTS])? > 0;
+            suggest::derive(c, photo, &Settings::load(c)?)?; // 认不了也要列出来
+            Ok(gave_up)
         }).await?;
         if gave_up {
-            self.app.event("warn", format!("照片 {photo} 已跳过：{problem}")).await;
+            self.app.event("warn", format!("照片 {photo} 无法识别，可在“未识别”里手动处理：{problem}")).await;
         }
         self.bad_streak += 1;
         if self.bad_streak >= BAD_STREAK {

@@ -10,6 +10,9 @@ use crate::suggest::{UNSORTED, derive};
 
 const IGNORED: &str = "p.verdict='ignored'";
 
+/// 没认出来的原因：读不出图片、可能是实拍、人物太小、和现有角色都不像
+const WHY: &str = "CASE WHEN p.scan='failed' OR p.m_url='' THEN 'failed' WHEN p.anime<0.5 THEN 'real' WHEN p.people=0 THEN 'small' ELSE 'other' END";
+
 pub fn summary(c: &Connection) -> Result<Value> {
     let count = |tier: &str| c.query_row("SELECT count(*) FROM photos WHERE tier=?", [tier], |r| r.get::<_, i64>(0));
     let groups: Vec<Value> = c.prepare("SELECT a.id, a.name, count(*), min(r.distance) FROM proposals r
@@ -18,7 +21,9 @@ pub fn summary(c: &Connection) -> Result<Value> {
         .query_map([], |r| Ok(json!({"album_id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "count": r.get::<_, i64>(2)?})))?
         .collect::<Result<_, _>>()?;
     let ignored: i64 = c.query_row(&format!("SELECT count(*) FROM photos p WHERE {IGNORED} AND {UNSORTED}"), [], |r| r.get(0))?;
-    Ok(json!({"high": count("high")?, "maybe": count("maybe")?, "unknown": count("unknown")?, "ignored": ignored, "groups": groups}))
+    let why = c.prepare(&format!("SELECT {WHY}, count(*) FROM photos p WHERE p.tier='unknown' GROUP BY 1"))?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.into())))?.collect::<Result<serde_json::Map<_, Value>, _>>()?;
+    Ok(json!({"why": why, "high": count("high")?, "maybe": count("maybe")?, "unknown": count("unknown")?, "ignored": ignored, "groups": groups}))
 }
 
 /// 某个角色的高把握照片，由近到远
@@ -33,16 +38,18 @@ pub fn group(c: &Connection, album: i64, offset: u32, limit: u32) -> Result<Vec<
         })))?.collect::<Result<_, _>>()?)
 }
 
-/// 逐张审核用的列表，带人物位置和候选角色。从高把握移来的、最近忽略的排在最前
-pub fn list(c: &Connection, tier: &str, offset: u32, limit: u32) -> Result<Vec<Value>> {
+/// 逐张审核用的列表，带人物位置和候选角色。从高把握移来的、最近忽略的排在最前。`why` 只看某种原因，空则全部
+pub fn list(c: &Connection, tier: &str, why: &str, offset: u32, limit: u32) -> Result<Vec<Value>> {
     let s = Settings::load(c)?;
     let filter = if tier == "ignored" { format!("{IGNORED} AND {UNSORTED} AND ?1=?1") } else { "p.tier=?1".into() };
-    let photos: Vec<(i64, String, String, Option<String>)> = c.prepare(&format!("SELECT p.id, p.name, p.taken, iif(h.batch IS NULL, NULL, ifnull(a.name, '已删除的相册'))
+    let photos: Vec<(i64, String, String, Option<String>, String)> = c.prepare(&format!("SELECT p.id, p.name, p.taken, iif(h.batch IS NULL, NULL, ifnull(a.name, '已删除的相册')), {WHY}
         FROM photos p LEFT JOIN held h ON h.photo_id=p.id LEFT JOIN albums a ON a.id=h.album_id
-        WHERE {filter} ORDER BY ifnull(p.verdict_batch, h.batch) DESC NULLS LAST, p.taken DESC, p.id DESC LIMIT ?2 OFFSET ?3"))?
-        .query_map(params![tier, limit, offset], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
-    photos.into_iter().map(|(id, name, taken, moved_from)| {
-        let people: Vec<(i64, String)> = c.prepare_cached("SELECT id, bbox FROM people WHERE photo_id=? AND area>=? ORDER BY area DESC")?
+        WHERE {filter} AND (?4='' OR {WHY}=?4) ORDER BY ifnull(p.verdict_batch, h.batch) DESC NULLS LAST, p.taken DESC, p.id DESC LIMIT ?2 OFFSET ?3"))?
+        .query_map(params![tier, limit, offset, why], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<Result<_, _>>()?;
+    photos.into_iter().map(|(id, name, taken, moved_from, why)| {
+        // 全都太小时也列出来，供手动选择
+        let people: Vec<(i64, String)> = c.prepare_cached("SELECT id, bbox FROM people WHERE photo_id=?1
+                AND (area>=?2 OR NOT EXISTS (SELECT 1 FROM people WHERE photo_id=?1 AND area>=?2)) ORDER BY area DESC")?
             .query_map(params![id, s.min_area], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
         let people: Vec<Value> = people.into_iter().map(|(person, bbox)| {
             let candidates: Vec<Value> = c.prepare_cached("SELECT a.id, a.name, k.distance FROM candidates k
@@ -55,7 +62,7 @@ pub fn list(c: &Connection, tier: &str, offset: u32, limit: u32) -> Result<Vec<V
             .query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
         let accepted: Vec<String> = c.prepare_cached("SELECT a.name FROM decisions d JOIN albums a ON a.id=d.album_id WHERE d.photo_id=? AND d.accepted=1")?
             .query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        Ok(json!({"id": id, "name": name, "taken": taken, "people": people, "proposals": proposals, "accepted": accepted, "moved_from": moved_from}))
+        Ok(json!({"id": id, "name": name, "taken": taken, "people": people, "proposals": proposals, "accepted": accepted, "moved_from": moved_from, "why": why}))
     }).collect()
 }
 

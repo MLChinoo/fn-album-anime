@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { NButton, NModal, NSelect, NSpin, useMessage } from 'naive-ui'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { api, image, type Album, type Candidate, type Photo } from '../api'
+import { api, image, type Album, type Candidate, type Photo, type Why } from '../api'
 import { offerUndo, phaseText, refreshSummary, remember, store, taken, typing, useRun } from '../store'
 import NewCharacter from './NewCharacter.vue'
 import Thumb from './Thumb.vue'
 
-const props = defineProps<{ tier: 'maybe' | 'unknown' | 'ignored' }>()
+const props = defineProps<{ tier: 'maybe' | 'unknown' | 'ignored'; why: Why | '' }>()
 const ignored = props.tier === 'ignored'
 const PAGE = 60
 const items = ref<Photo[]>([])
@@ -20,7 +20,7 @@ async function fetchMore() {
   if (loading.value || !more.value) return
   loading.value = true
   await load(async () => {
-    const page = await api<Photo[]>('GET', `/review/photos?tier=${props.tier}&offset=${items.value.length}&limit=${PAGE}`)
+    const page = await api<Photo[]>('GET', `/review/photos?tier=${props.tier}&why=${props.why}&offset=${items.value.length}&limit=${PAGE}`)
     const have = new Set(items.value.map((p) => p.id))
     items.value.push(...page.filter((p) => !have.has(p.id)))
     more.value = page.length === PAGE
@@ -49,10 +49,15 @@ const index = ref(0)
 const photo = computed(() => items.value[index.value] as Photo | undefined)
 const chosen = ref<number[]>([])
 const size = ref<[number, number] | null>(null)
+const broken = ref(false)
+const notes: Record<Why, string> = {
+  other: '', real: '可能是实拍照片，也可能是误判', small: '人物太小，候选仅供参考', failed: '飞牛没有给出可用的缩略图，所以没有识别',
+}
 watch(() => photo.value?.id, () => {
   // 刚被用户质疑过的，不替他选，免得顺手回车就加入了
   chosen.value = photo.value?.moved_from ? [] : [...(photo.value?.proposals ?? [])]
   size.value = null
+  broken.value = false
   if (items.value.length - index.value < 10) void fetchMore()
   const next = items.value[index.value + 1]
   if (next) new Image().src = image(next.id, 'm') // 提前载入下一张
@@ -208,9 +213,10 @@ onUnmounted(() => { removeEventListener('keydown', key); seen.disconnect() })
 
   <section v-else-if="photo" class="single">
     <figure>
-      <img :key="photo.id" :src="image(photo.id, 'm')" :alt="photo.name" @load="size = [($event.target as HTMLImageElement).naturalWidth, ($event.target as HTMLImageElement).naturalHeight]" />
-      <!-- 只有一个人时不需要标出是谁 -->
-      <svg v-if="size && people.length > 1" :viewBox="`0 0 ${size[0]} ${size[1]}`" aria-hidden="true">
+      <p v-if="broken" class="broken muted">缩略图读取失败</p>
+      <img v-else :key="photo.id" :src="image(photo.id, 'm')" :alt="photo.name" @load="size = [($event.target as HTMLImageElement).naturalWidth, ($event.target as HTMLImageElement).naturalHeight]" @error="broken = true" />
+      <!-- 只有一个人时不需要标出是谁，除非太小不好找 -->
+      <svg v-if="size && (people.length > 1 || photo.why === 'small')" :viewBox="`0 0 ${size[0]} ${size[1]}`" aria-hidden="true">
         <g v-for="(p, i) in people" :key="i">
           <rect :x="p.bbox.x0" :y="p.bbox.y0" :width="p.bbox.x1 - p.bbox.x0" :height="p.bbox.y1 - p.bbox.y0" />
           <circle :cx="p.bbox.x0 + size[1] * .024" :cy="p.bbox.y0 + size[1] * .024" :r="size[1] * .02" />
@@ -226,6 +232,7 @@ onUnmounted(() => { removeEventListener('keydown', key); seen.disconnect() })
         <NButton size="small" :disabled="index >= items.length - 1" aria-label="下一张" @click="go(1)">›</NButton>
       </div>
       <p v-if="photo.moved_from" class="moved small">从「{{ photo.moved_from }}」移来，请选择正确的角色</p>
+      <p v-if="notes[photo.why]" class="muted small">{{ notes[photo.why] }}</p>
       <p v-if="photo.accepted.length" class="small">已确认：{{ photo.accepted.join('、') }}</p>
       <template v-if="ignored">
         <NButton type="primary" size="large" block :loading="busy" @click="putBack([photo.id])">放回审核</NButton>
@@ -276,26 +283,29 @@ onUnmounted(() => { removeEventListener('keydown', key); seen.disconnect() })
 .single { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; padding: 0 20px 20px; height: calc(100dvh - var(--bar) - 58px); min-height: 460px; }
 figure { margin: 0; position: relative; min-height: 0; border-radius: 10px; overflow: hidden; background: var(--hole); }
 figure img, figure svg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.broken { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; }
 figure rect { fill: none; stroke: #fff; stroke-width: 2; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1px #000); }
 figure circle { fill: #14161b; stroke: #fff; stroke-width: 1.500; vector-effect: non-scaling-stroke; }
 figure text { fill: #fff; font-weight: 600; text-anchor: middle; dominant-baseline: central; }
-.side { display: grid; align-content: start; gap: 14px; overflow-y: auto; padding: 2px 2px 0; }
+/* 列宽固定，不被长名字撑出横向滚动条 */
+.side { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px; overflow-y: auto; padding: 2px 2px 0; }
 .head { flex-wrap: nowrap; }
 .info { min-width: 0; }
 .file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .moved { padding: 7px 12px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); }
-.person { display: grid; gap: 6px; }
+.person { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .candidate { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .candidate:hover { border-color: var(--accent); }
 .candidate[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 /* 人物多时候选会很长，操作按钮始终可见 */
-.actions { position: sticky; bottom: 0; display: grid; gap: 12px; padding: 10px 0; background: var(--bg); }
+.actions { position: sticky; bottom: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 10px 0; background: var(--bg); }
 .two { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 10px; }
 .ask { display: flex; gap: 14px; }
 .ask img { width: 84px; height: 112px; flex: none; object-fit: cover; border-radius: 8px; background: var(--hole); }
 .ask p { margin: 0 0 8px; }
 .ask > div { min-width: 0; }
 .ask .file { font-weight: 600; }
+.actions :deep(.n-button__content) { min-width: 0; }
 .long { overflow: hidden; text-overflow: ellipsis; }
 .wallpage { padding: 0 20px 60px; }
 .bar { position: sticky; top: var(--bar); z-index: 10; display: flex; align-items: center; gap: 10px; padding: 8px 0; background: var(--bg); }

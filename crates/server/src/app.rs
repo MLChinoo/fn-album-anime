@@ -75,12 +75,12 @@ impl App {
                 }
                 db::set(c, "feature_model", &model)?;
             }
+            // 以前判成实拍的没有检测人物，补上
+            c.execute("UPDATE photos SET scan='pending', attempts=0 WHERE scan='done' AND NOT EXISTS (SELECT 1 FROM people x WHERE x.photo_id=photos.id)", [])?;
             // 以前可以标记为“其他角色”，现在改成新建角色，放回审核
-            let marked: Vec<i64> = c.prepare("UPDATE photos SET verdict=NULL, verdict_batch=NULL WHERE verdict='unknown' RETURNING id")?
-                .query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-            for p in marked {
-                suggest::derive(c, p, &Settings::load(c)?)?;
-            }
+            c.execute("UPDATE photos SET verdict=NULL, verdict_batch=NULL WHERE verdict='unknown'", [])?;
+            // 分档规则可能随版本变化，立即重算
+            suggest::derive_all(c, &Settings::load(c)?)?;
             // 从没有记录分辨率的旧版本升级而来：不等定时同步，立即补全
             Ok(c.prepare("SELECT 1 FROM photos p WHERE gone=0 AND NOT EXISTS (SELECT 1 FROM photo_info i WHERE i.photo_id=p.id)")?.exists([])?)
         }).await?;

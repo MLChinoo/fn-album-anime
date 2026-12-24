@@ -56,6 +56,8 @@ struct FakeNas {
     reject_writes: bool,
     unauthorized: bool,
     image_down: bool,
+    /// 还没有缩略图的照片
+    no_thumb: HashSet<i64>,
 }
 
 type Fake = Arc<Mutex<FakeNas>>;
@@ -63,9 +65,10 @@ type Q = Query<HashMap<String, String>>;
 
 fn photo(n: &FakeNas, id: i64) -> Value {
     let (w, h, size) = n.sizes.get(&id).copied().unwrap_or_default();
+    let url = if n.no_thumb.contains(&id) { String::new() } else { format!("/img/{id}") };
     json!({"id": id, "photoUUID": format!("u{id}"), "width": w, "height": h, "fileSize": size, "isLive": i64::from(n.live.contains(&id)), "category": "photo", "fileType": n.kinds.get(&id).unwrap_or(&"jpeg"),
         "fileName": format!("{id}.jpg"), "dateTime": format!("{} 00:{:02}:{:02}", n.days.get(&id).unwrap_or(&"2026:01:01"), id / 60, id % 60),
-        "additional": {"thumbnail": {"mUrl": format!("/img/{id}"), "sUrl": format!("/img/{id}")}}})
+        "additional": {"thumbnail": {"mUrl": url, "sUrl": url}}})
 }
 
 fn album_name(n: &FakeNas, id: i64) -> String {
@@ -169,7 +172,7 @@ async fn listen(app: Router) -> String {
 // ---- 假的识别程序 ----
 
 /// 图片内容如 `1:0.05 2:0.15`：画了角色 1 和 2，数字越大越不像本人。
-/// 特殊内容：`real` 实拍，`bad` 坏图，`crash` 让识别程序崩溃。
+/// 特殊内容：`real` 实拍，后面可以再写人物；`bad` 坏图，`crash` 让识别程序崩溃。
 #[derive(Clone, Default)]
 struct FakeAnalyzer(Arc<Mutex<Vec<String>>>, Arc<Mutex<Option<(Arc<App>, Settings)>>>);
 
@@ -202,7 +205,7 @@ impl Analyzer for FakeAnalyzer {
             match text.as_str() {
                 "bad" => Ok(Reply::BadImage("坏图".into())),
                 "crash" => Err(WorkerError::Crashed(anyhow::anyhow!("崩溃"))),
-                "real" => Ok(Reply::Done(Analysis { anime: 0.1, people: vec![] })),
+                t if t.starts_with("real") => Ok(Reply::Done(Analysis { anime: 0.1, people: parse(t.strip_prefix("real ").unwrap_or("300:0")) })),
                 t => Ok(Reply::Done(Analysis { anime: 0.9, people: parse(t) })),
             }
         })
@@ -322,12 +325,98 @@ async fn scan_sorts_photos_into_tiers() {
     w.nas.lock().unwrap().kinds.insert(9, "HEIC");
     w.sync().await;
     // 5：小相册不进整组确认；7：太小的人物不参与；8：相册没启用；9：相机格式跳过
-    assert_eq!(w.tiers().await, "1=high 2=maybe 3=unknown 5=maybe 6=high 7=high 8=unknown");
+    assert_eq!(w.tiers().await, "1=high 2=maybe 3=unknown 4=unknown 5=maybe 6=high 7=high 8=unknown");
     assert_eq!(w.proposals().await, "1>1 2>2 5>3 6>1 6>2 7>1");
     assert_eq!(w.analyzed.0.lock().unwrap().iter().filter(|t| *t == "9:0").count(), 1, "不启用的相册不应识别");
     assert!(w.written().is_empty(), "未经确认不能写入");
     w.write_all().await;
     assert!(w.written().is_empty(), "未经确认不能写入");
+}
+
+async fn every_photo_in_range_is_listed() {
+    // 1、2 像实拍；3 人物太小；4 坏图；6 都不像；7 是 HEIC；8 不在日期范围内
+    let mut w = World::new(&[
+        (1, "real"), (2, "real 1:0.05"), (3, "1:0.05:0.01"), (4, "bad"), (6, "1:0.4"), (7, "real"), (8, "real"),
+    ]).await;
+    {
+        let mut n = w.nas.lock().unwrap();
+        n.kinds.insert(7, "HEIC");
+        n.days.insert(8, "2020:01:01");
+        n.photos.insert(5, "1:0.05".into()); // 刚上传，还没有缩略图
+        n.no_thumb.insert(5);
+    }
+    let set = async |w: &World, skip_camera: bool| {
+        let s = Settings { skip_camera, since: Some("2025-01-01".into()), ..Default::default() };
+        w.app.db.tx(move |c| { s.save(c)?; crate::suggest::derive_all(c, &s) }).await.unwrap();
+    };
+    let list = async |w: &World, why: &'static str| {
+        let (l, n) = w.app.db.call(move |c| Ok((crate::review::list(c, "unknown", why, 0, 60)?, crate::review::summary(c)?))).await.unwrap();
+        assert_eq!(*if why.is_empty() { &n["unknown"] } else { &n["why"][why] }, l.len());
+        l.iter().map(|p| p["id"].to_string()).collect::<Vec<_>>().join(" ")
+    };
+    set(&w, true).await;
+    w.sync().await;
+    // 2 足够像，进待确认，但不进高把握
+    assert_eq!(w.tiers().await, "1=unknown 2=maybe 3=unknown 4=unknown 5=unknown 6=unknown");
+    assert_eq!(list(&w, "").await, "6 5 4 3 1");
+    assert_eq!(list(&w, "failed").await, "5 4");
+    assert_eq!((list(&w, "real").await, list(&w, "small").await, list(&w, "other").await), ("1".into(), "3".into(), "6".into()));
+    let small = w.app.db.call(|c| crate::review::list(c, "unknown", "small", 0, 60)).await.unwrap();
+    assert_eq!(small[0]["people"][0]["candidates"][0]["album_id"], 1, "太小的人物也给出候选");
+    assert_eq!(w.app.db.call(|c| crate::suggest::count_unsorted(c, &Settings::load(c)?)).await.unwrap(), (6, 0), "没有缩略图的不算待识别");
+    assert!(w.photo(4, &[2]).await.is_some(), "读不出来的也能手动处理");
+
+    // 缩略图生成后自动识别
+    w.nas.lock().unwrap().no_thumb.clear();
+    w.sync().await;
+    assert_eq!(w.tiers().await, "1=unknown 2=maybe 3=unknown 5=high 6=unknown");
+    // 相机格式跟随设置，关掉、再打开都立即生效
+    set(&w, false).await;
+    w.scan().await;
+    assert_eq!(w.tiers().await, "1=unknown 2=maybe 3=unknown 5=high 6=unknown 7=unknown");
+    set(&w, true).await;
+    assert_eq!(w.tiers().await, "1=unknown 2=maybe 3=unknown 5=high 6=unknown");
+}
+
+async fn photos_hidden_by_older_versions_come_back() {
+    let mut w = World::new(&[(1, "real 1:0.05"), (2, "1:0.05:0.01"), (3, "bad")]).await;
+    w.scan().await;
+    assert_eq!(w.tiers().await, "1=maybe 2=unknown 3=unknown");
+    // 0.2.1：判成实拍的没有检测人物，三张都不显示
+    w.sql("DELETE FROM people WHERE photo_id=1; UPDATE photos SET people=0 WHERE id=1; UPDATE photos SET tier=NULL").await;
+    let before = w.analyzed.0.lock().unwrap().len();
+    w.app = World::open(w.dir.path(), None).await;
+    assert_eq!(w.tiers().await, "2=unknown 3=unknown", "启动时立即显示");
+    w.scanner = Scanner::new(w.app.clone(), Box::new(w.analyzed.clone()));
+    w.scan().await;
+    assert_eq!(w.tiers().await, "1=maybe 2=unknown 3=unknown");
+    assert_eq!(w.analyzed.0.lock().unwrap().len(), before + 1, "只补扫缺少的");
+}
+
+async fn photos_removed_from_albums_come_back() {
+    let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.05 2:0.06"), (3, "2:0.05"), (4, "1:0.05")]).await;
+    w.scan().await;
+    w.group(1, &[1, 2, 4], &[]).await;
+    w.photo(3, &[9]).await.unwrap();
+    w.write_all().await;
+    w.sync().await;
+    assert_eq!(w.tiers().await, "2=high");
+    {
+        let mut n = w.nas.lock().unwrap();
+        n.albums.get_mut(&1).unwrap().retain(|p| ![1, 2].contains(p)); // 移出相册
+        n.albums.remove(&9);                                         // 相册被删
+    }
+    w.sync().await;
+    // 不再建议刚被移出的角色，也不建议用户否定过的（3 当初没选角色 2）；900 原本就在被删的相册里
+    assert_eq!((w.tiers().await, w.proposals().await), ("1=unknown 2=high 3=unknown 900=unknown".into(), "2>2".into()));
+    // 可以再次加入；还没写入时同步，不能当成被移出
+    w.photo(1, &[1]).await.unwrap();
+    w.sync().await;
+    assert_eq!(w.tiers().await, "2=high 3=unknown 900=unknown");
+    w.write_all().await;
+    w.sync().await;
+    assert!(w.nas.lock().unwrap().albums[&1].contains(&1));
+    assert_eq!(w.tiers().await, "2=high 3=unknown 900=unknown");
 }
 
 async fn rescan_only_handles_new_and_moved_photos() {
@@ -367,7 +456,7 @@ async fn held_photos_wait_for_individual_review() {
     let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.05"), (3, "1:0.05"), (4, "1:0.05 2:0.06"), (5, "2:0.15")]).await;
     w.scan().await;
     let list = async |w: &World| {
-        let l = w.app.db.call(|c| crate::review::list(c, "maybe", 0, 60)).await.unwrap();
+        let l = w.app.db.call(|c| crate::review::list(c, "maybe", "", 0, 60)).await.unwrap();
         l.iter().map(|p| format!("{}<{}", p["id"], p["moved_from"].as_str().unwrap_or("-"))).collect::<Vec<_>>().join(" ")
     };
     let batch = w.group(1, &[1], &[2, 4, 999]).await;
@@ -409,7 +498,7 @@ async fn ignored_photos_can_be_listed_and_put_back() {
         w.app.db.tx(move |c| crate::review::ignore(c, ids)).await.unwrap();
     }
     let list = async |w: &World| {
-        let (l, n) = w.app.db.call(|c| Ok((crate::review::list(c, "ignored", 0, 60)?, crate::review::summary(c)?["ignored"].clone()))).await.unwrap();
+        let (l, n) = w.app.db.call(|c| Ok((crate::review::list(c, "ignored", "", 0, 60)?, crate::review::summary(c)?["ignored"].clone()))).await.unwrap();
         assert_eq!(n, l.len());
         l.iter().map(|p| p["id"].to_string()).collect::<Vec<_>>().join(" ")
     };
@@ -638,7 +727,7 @@ async fn bad_images_are_skipped_but_outages_are_not_blamed() {
     w.nas.lock().unwrap().image_down = false;
     w.scan().await;
     assert_eq!(w.text("SELECT id||':'||attempts AS x FROM photos WHERE scan='failed' ORDER BY id").await, "1:3 2:3");
-    assert_eq!(w.tiers().await, "3=high");
+    assert_eq!(w.tiers().await, "1=unknown 2=unknown 3=high", "认不了的也要列出来");
 }
 
 async fn resumes_after_restart_without_repeating() {
@@ -790,7 +879,7 @@ async fn full_size_library() {
     time!("取下一张待识别", app.db.call(|c| crate::suggest::next_unsorted(c, &Settings::load(c)?)).await.unwrap()).unwrap();
     time!("统计未归类", app.db.call(|c| crate::suggest::count_unsorted(c, &Settings::load(c)?)).await.unwrap());
     let summary = time!("审核概况", app.db.call(|c| crate::review::summary(c)).await.unwrap());
-    time!("逐张列表", app.db.call(|c| crate::review::list(c, "maybe", 0, 60)).await.unwrap());
+    time!("逐张列表", app.db.call(|c| crate::review::list(c, "maybe", "", 0, 60)).await.unwrap());
     println!("高把握 {}，待确认 {}，未知 {}", summary["high"], summary["maybe"], summary["unknown"]);
     println!("{}", fs::read_to_string("/proc/self/status").unwrap().lines().filter(|l| l.starts_with("VmHWM")).collect::<String>());
 }

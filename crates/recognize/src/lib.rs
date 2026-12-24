@@ -38,7 +38,7 @@ pub struct Person {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Analysis {
-    /// 是动漫图的概率，低于 0.5 视为实拍，不再检测人物
+    /// 是动漫图的概率，低于 0.5 可能是实拍。会误判，所以仍然检测人物，由调用方决定怎么用
     pub anime: f32,
     /// 没检测到人物时，用整张图作为唯一一项（score = 0）
     pub people: Vec<Person>,
@@ -82,8 +82,7 @@ impl Models {
     pub fn analyze(&mut self, encoded: &[u8]) -> Result<Analysis> {
         let image = decode(encoded)?;
         let anime = self.anime_score(&image)?;
-        let people = if anime >= 0.5 { self.people(&image)? } else { vec![] };
-        Ok(Analysis { anime, people })
+        Ok(Analysis { anime, people: self.people(&image)? })
     }
 
     pub fn anime_score(&mut self, image: &RgbImage) -> Result<f32> {

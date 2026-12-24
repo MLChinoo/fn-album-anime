@@ -328,6 +328,8 @@ struct Page {
     #[serde(default)]
     tier: String,
     #[serde(default)]
+    why: String,
+    #[serde(default)]
     offset: u32,
     #[serde(default = "page_size")]
     limit: u32,
@@ -346,7 +348,7 @@ async fn review_group(State(app): Shared, Path(album): Path<i64>, Query(p): Quer
 }
 
 async fn review_list(State(app): Shared, Query(p): Query<Page>) -> Reply {
-    Ok(Json(json!(app.db.call(move |c| review::list(c, &p.tier, p.offset, p.limit.min(200))).await?)))
+    Ok(Json(json!(app.db.call(move |c| review::list(c, &p.tier, &p.why, p.offset, p.limit.min(200))).await?)))
 }
 
 #[derive(Deserialize)]
@@ -484,7 +486,7 @@ async fn photo_image(State(app): Shared, Path((id, size)): Path<(i64, String)>) 
         _ => return Err(bad("尺寸无效")),
     };
     let url: String = app.db.call(move |c| Ok(c.query_row(&format!("SELECT {column} FROM photos WHERE id=?"), [id], |r| r.get(0)).optional()?)).await?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "没有这张照片".into()))?;
+        .filter(|u: &String| !u.is_empty()).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "没有这张照片，或飞牛还没有生成缩略图".into()))?;
     let nas = app.nas.photos().ok_or_else(|| ApiError(StatusCode::BAD_GATEWAY, "没有连接飞牛".into()))?;
     let _slot = app.image_slots.acquire().await.map_err(anyhow::Error::from)?;
     if size == "o" {

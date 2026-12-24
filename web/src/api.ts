@@ -9,11 +9,13 @@ export interface State {
   enabled_albums?: number
 }
 export interface Group { album_id: number; name: string; count: number }
-export interface Summary { high: number; maybe: number; unknown: number; ignored: number; groups: Group[] }
+/** 没认出来的原因：和现有角色都不像、可能是实拍、人物太小、读不出图片 */
+export type Why = 'other' | 'real' | 'small' | 'failed'
+export interface Summary { high: number; maybe: number; unknown: number; ignored: number; why: Partial<Record<Why, number>>; groups: Group[] }
 export interface GroupPhoto { id: number; name: string; taken: string; distance: number; others: string | null }
 export interface Candidate { album_id: number; name: string; distance: number }
 export interface Person { bbox: { x0: number; y0: number; x1: number; y1: number }; candidates: Candidate[] }
-export interface Photo { id: number; name: string; taken: string; people: Person[]; proposals: number[]; accepted: string[]; moved_from: string | null }
+export interface Photo { id: number; name: string; taken: string; people: Person[]; proposals: number[]; accepted: string[]; moved_from: string | null; why: Why }
 export interface Album {
   id: number; name: string; photo_count: number; enabled: boolean
   references: number; small: boolean; cover: number | null

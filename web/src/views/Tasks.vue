@@ -37,7 +37,7 @@ const states = { queued: '等待写入', writing: '正在写入', done: '已加�
         <template v-if="t.last_sync">上次同步：{{ time(t.last_sync) }}。</template>
       </p>
       <p v-if="t.error && store.state?.nas?.state === 'ok'" class="bad">{{ t.error }}（会自动重试）</p>
-      <div v-if="t.failed" class="row"><span>有 {{ num(t.failed) }} 张照片识别失败，已跳过。</span><NButton size="small" @click="act('/tasks/retry', {}, '已重新加入识别')">重试</NButton></div>
+      <div v-if="t.failed" class="row"><span>有 {{ num(t.failed) }} 张照片识别失败，已放到“未识别”。</span><NButton size="small" @click="act('/tasks/retry', {}, '已重新加入识别')">重试</NButton></div>
     </section>
 
     <section v-if="t?.duplicates" class="panel box">

@@ -50,12 +50,12 @@ fn apply(c: &Connection, s: &Snapshot) -> Result<Changes> {
     // 同一 id 换了 uuid，说明飞牛重建过图库，旧的识别结果作废
     let mut stale = c.prepare("DELETE FROM photos WHERE id=? AND uuid<>?")?;
     let mut put = c.prepare("INSERT INTO photos (id, uuid, name, kind, taken, m_url, s_url) VALUES (?1,?2,?3,?4,?5,?6,?7)
-        ON CONFLICT (id) DO UPDATE SET name=?3, kind=?4, taken=?5, m_url=?6, s_url=?7, gone=0")?;
+        ON CONFLICT (id) DO UPDATE SET name=?3, kind=?4, taken=?5, m_url=iif(?6='', m_url, ?6), s_url=iif(?7='', s_url, ?7), gone=0")?;
     let mut info = c.prepare("INSERT OR REPLACE INTO photo_info VALUES (?,?,?,?,?)")?;
     let (mut seen, mut added) = (HashSet::new(), 0);
     for p in s.photos.iter().filter(|p| p.category != "video") {
-        // 刚上传的照片可能还没有缩略图，留到下次同步
-        let Some(m) = p.medium_url() else { continue };
+        // 刚上传的可能还没有缩略图：先记下来，有了再识别
+        let m = p.medium_url().unwrap_or_default();
         if stale.execute(params![p.id, p.uuid])? > 0 {
             c.execute("DELETE FROM decisions WHERE photo_id=?", [p.id])?;
             c.execute("DELETE FROM writes WHERE photo_id=?", [p.id])?;
@@ -76,6 +76,11 @@ fn apply(c: &Connection, s: &Snapshot) -> Result<Changes> {
     for m in &s.members {
         put.execute(*m)?;
     }
+    // 加入过相册，后来又被移出、或相册被删了：重新审核，不再建议原来的角色
+    let loose = "NOT EXISTS (SELECT 1 FROM members m WHERE m.photo_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM writes w WHERE w.photo_id=p.id AND w.state<>'done')";
+    c.execute(&format!("UPDATE decisions SET accepted=0 WHERE accepted=1 AND photo_id IN (SELECT p.id FROM photos p WHERE p.gone=0 AND {loose})"), [])?;
+    c.execute(&format!("UPDATE photos AS p SET verdict=NULL, verdict_batch=NULL WHERE p.verdict='done' AND p.gone=0 AND {loose}"), [])?;
     db::set(c, "last_sync", &db::now())?;
     Ok(Changes { added, removed })
 }
