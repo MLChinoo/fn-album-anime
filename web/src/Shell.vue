@@ -10,8 +10,8 @@ const Tasks = defineAsyncComponent(() => import('./views/Tasks.vue'))
 const Duplicates = defineAsyncComponent(() => import('./views/Duplicates.vue'))
 const Settings = defineAsyncComponent(() => import('./views/Settings.vue'))
 
-/** 双马尾的角色头像，和浏览器标签页的图标 public/icon.svg 相同 */
-const logo = 'M16 3C9.9 3 7.1 7.4 7.1 13V23.6C8.3 22.9 9 22.2 9.5 21.3 10.7 24.6 13 26.4 16 26.4S21.3 24.6 22.5 21.3C23 22.2 23.7 22.9 24.9 23.6V13C24.9 7.4 22.1 3 16 3ZM9.9 16.2C11.6 15 12.5 13.4 12.9 11.6 13.3 13.2 13.8 14.3 14.6 15.1 16.2 13.8 17 12.2 17.4 10.4 18 12.6 18.7 14 19.7 15.1 20 14.3 20.2 13.4 20.2 12.6 20.7 14.2 21.4 15.4 22.1 16.2V17.8C22.1 22 19.7 24.6 16 24.6S9.9 22 9.9 17.8ZM11.9 17.75a1.15 1.15 0 0 1 2.3 0v1.9a1.15 1.15 0 0 1-2.3 0ZM17.8 17.75a1.15 1.15 0 0 1 2.3 0v1.9a1.15 1.15 0 0 1-2.3 0ZM5.4 6.4C1.6 7.4 0 11.6.2 16.6.4 21.4 1.6 25.4 4 28.8 3.8 25 5.4 22.4 5.8 18.8 6.2 15 5.2 10.4 7 7ZM26.6 6.4C30.4 7.4 32 11.6 31.8 16.6 31.6 21.4 30.4 25.4 28 28.8 28.2 25 26.6 22.4 26.2 18.8 25.8 15 26.8 10.4 25 7Z'
+/** 叠着的照片和一颗星，和浏览器标签页的图标 public/icon.svg 相同 */
+const logo = 'M9 1.2H30.8V23H27.4V4.6H9ZM1.2 7.8H24.2V25.8L19.2 30.8H1.2ZM12.7 10.7C13.47 16.46 15.54 18.53 21.3 19.3 15.54 20.07 13.47 22.14 12.7 27.9 11.93 22.14 9.86 20.07 4.1 19.3 9.86 18.53 11.93 16.46 12.7 10.7Z'
 
 const ready = computed(() => !!store.state?.logged_in && store.state.nas?.state !== 'none' && !!store.state.enabled_albums)
 usePoll(refreshState, 15)
@@ -43,7 +43,7 @@ const progress = computed(() => {
   <div class="top">
     <div class="ef-tri ef-in-sweep" aria-hidden="true"><i /><i /><i /></div>
     <header v-if="ready" class="ef-cmdbar">
-      <strong class="brand"><svg class="seal" viewBox="-4.5 -4.5 41 41" aria-hidden="true"><path :d="logo" /></svg>相册角色归类</strong>
+      <strong class="brand"><svg class="seal" viewBox="-7 -7 46 46" aria-hidden="true"><path :d="logo" /></svg>相册角色归类</strong>
       <nav aria-label="主导航" class="desk">
         <a v-for="n in nav" :key="n.id" :href="`#/${n.id}`" :aria-current="page === n.id ? 'page' : undefined">
           {{ n.name }}<small aria-hidden="true">{{ n.en }}</small>
