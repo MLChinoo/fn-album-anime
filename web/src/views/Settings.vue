@@ -117,7 +117,7 @@ onUnmounted(() => removeEventListener('scroll', scrolled))
         <div class="ef-setting"><span><b>深浅</b><small>只影响这台设备，点了马上生效。</small></span>
           <div class="choices" role="radiogroup" aria-label="深浅"><label v-for="(name, id) in themes" :key="id"><input v-model="look.theme" type="radio" name="theme" :value="id" />{{ name }}</label></div>
         </div>
-        <div class="ef-setting"><span><b>配色</b><small>每种配色带着自己的底色、切角和底纹。</small></span>
+        <div class="ef-setting"><span><b>配色</b><small>冰蓝的底色稍冷，橙的稍暖，其余都一样。</small></span>
           <div class="choices" role="radiogroup" aria-label="配色"><label v-for="(c, id) in colors" :key="id"><input v-model="look.color" type="radio" name="color" :value="id" /><i class="swatch" :class="id" />{{ c.name }}</label></div>
         </div>
       </section>
