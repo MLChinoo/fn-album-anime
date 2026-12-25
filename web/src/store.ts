@@ -1,5 +1,5 @@
-import { onMounted, onUnmounted, reactive, ref, shallowReactive, shallowRef, type Directive } from 'vue'
-import { api, ApiError, whenUnauthorized, type Album, type State, type Summary, type Tasks } from './api'
+import { onMounted, onUnmounted, reactive, ref, shallowReactive, shallowRef, toValue, type Directive, type MaybeRefOrGetter } from 'vue'
+import { api, ApiError, whenUnauthorized, type Album, type Progress, type State, type Summary, type Tasks } from './api'
 
 export const store = reactive({
   state: null as State | null,
@@ -21,20 +21,25 @@ export async function refreshState() {
 }
 whenUnauthorized(() => void refreshState())
 
-export async function refreshSummary() { store.summary = await api<Summary>('GET', '/review') }
+let [asked, shown] = [0, 0]
+export async function refreshSummary() {
+  const n = ++asked
+  const s = await api<Summary>('GET', '/review')
+  if (n > shown) [shown, store.summary] = [n, s] // 先问的可能后到，不能盖掉新的
+}
 export async function refreshTasks() { store.tasks = await api<Tasks>('GET', '/tasks') }
 /** 全部相册：名字、封面和头像都取自这里 */
 export const albums = shallowRef<Album[]>([])
 export async function refreshAlbums() { albums.value = await api<Album[]>('GET', '/albums') }
 
 /** 立即执行一次，之后每隔一段时间重复；页面不可见时暂停，离开时停止。 */
-export function usePoll(f: () => Promise<unknown>, seconds: number) {
+export function usePoll(f: () => Promise<unknown>, seconds: MaybeRefOrGetter<number>) {
   let timer = 0
   let stopped = false
   const run = async () => {
     clearTimeout(timer)
     if (!document.hidden) await f().catch(() => {}) // 断线由顶部横幅提示
-    if (!stopped) timer = window.setTimeout(run, seconds * 1000)
+    if (!stopped) timer = window.setTimeout(run, toValue(seconds) * 1000)
   }
   const visible = () => { if (!document.hidden) void run() }
   document.addEventListener('visibilitychange', visible)
@@ -155,8 +160,12 @@ export function eta(photos: number, secondsEach: number) {
 export const range = (since: string | null, until: string | null) =>
   since && until ? `${since} 至 ${until}` : since ? `${since} 及以后` : until ? `${until} 及以前` : ''
 
+/** 范围内一共多少张。换行时不拆开“共 1,890 张” */
+export const scope = ({ total, skipped }: Progress) =>
+  `共\u00a0${num(total)}\u00a0张${skipped ? `，另有\u00a0${num(skipped)}\u00a0张 HEIC、RAW 按设置跳过` : ''}。`
+
 export const phases: Record<string, string> = {
-  disconnected: '未连接飞牛', syncing: '正在同步图库', references: '正在建立参考库', ranking: '正在重新比对',
-  scanning: '正在识别', fingerprints: '正在查重：读取照片', comparing: '正在查重：比对画面', idle: '全部识别完成', paused: '已暂停', waiting: '等待运行时段', no_albums: '还没有选择角色相册',
+  disconnected: '未连接飞牛', scanning: '正在扫描图库', references: '正在建立参考库', ranking: '正在重新比对',
+  recognising: '正在识别', fingerprints: '正在查重：读取照片', comparing: '正在查重：比对画面', idle: '扫描和识别已完成', paused: '识别已暂停', waiting: '等待识别时段', no_albums: '还没有选择角色相册',
 }
 export const phaseText = (t: Tasks | null) => (t && phases[t.phase]) || '正在启动'

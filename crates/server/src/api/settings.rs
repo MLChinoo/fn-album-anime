@@ -34,8 +34,8 @@ async fn settings(State(app): Shared) -> Reply {
 async fn preview(State(app): Shared, Json(s): Json<Settings>) -> Reply {
     s.validate().map_err(bad)?;
     let speed = app.status.lock().unwrap().seconds_per_photo;
-    let ((unsorted, pending), duplicates) = app.db.call(move |c| Ok((suggest::count_unsorted(c, &s)?, duplicates::overview(c, &s)?))).await?;
-    Ok(Json(json!({"unsorted": unsorted, "pending": pending, "seconds_per_photo": speed, "duplicates": duplicates})))
+    let (photos, duplicates) = app.db.call(move |c| Ok((suggest::progress(c, &s)?, duplicates::overview(c, &s)?))).await?;
+    Ok(Json(json!({"photos": photos, "seconds_per_photo": speed, "duplicates": duplicates})))
 }
 
 async fn save(State(app): Shared, Json(s): Json<Settings>) -> Reply {

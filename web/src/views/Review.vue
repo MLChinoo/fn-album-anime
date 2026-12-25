@@ -13,7 +13,12 @@ const tabs: { id: Tab; name: string; hint: string }[] = [
   { id: 'unknown', name: '未识别', hint: '范围内没认出角色的照片都在这里，一张不漏' },
   { id: 'ignored', name: '已忽略', hint: '不需要归类的照片，可以放回审核' },
 ]
-const tab = ref<Tab>('high')
+/** 有高把握的先看高把握，没有就直接看待确认 */
+const best = (): Tab => (store.summary && !store.summary.high && store.summary.maybe ? 'maybe' : 'high')
+const first = best()
+const tab = ref(first)
+// 进入这一页时会马上刷新张数；用户还没有自己选，就按最新的重选一次
+watch(() => store.summary, () => { if (tab.value === first) tab.value = best() }, { once: true })
 const reasons: { id: Why | ''; name: string }[] = [
   { id: '', name: '全部' }, { id: 'other', name: '都不像' }, { id: 'real', name: '可能是实拍' }, { id: 'small', name: '人物太小' }, { id: 'failed', name: '读不出图片' },
 ]
@@ -21,12 +26,6 @@ const why = ref<Why | ''>('')
 const amount = (w: Why | '') => (w ? store.summary?.why[w] : store.summary?.unknown) ?? 0
 /** 只列出有照片的原因；正在看的那一项处理完也不突然消失 */
 const shown = computed(() => reasons.filter((r) => !r.id || r.id === why.value || amount(r.id)))
-// 首次打开时，直接进入有内容的一栏
-const stop = watch(() => store.summary, (s) => {
-  if (!s) return
-  if (!s.high && s.maybe) tab.value = 'maybe'
-  queueMicrotask(() => stop())
-}, { immediate: true })
 </script>
 
 <template>

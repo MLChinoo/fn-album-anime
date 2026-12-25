@@ -1,4 +1,4 @@
-//! 后台任务：同步、识别、写入、每日维护。
+//! 后台任务：扫描图库、识别、写入、每日维护。
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -99,7 +99,7 @@ impl Scanner {
             c.query_row("SELECT count(*) FROM albums WHERE enabled=1 AND gone=0", [], |r| r.get::<_, i64>(0))?,
         ))).await?;
 
-        if app.sync_now.load(Relaxed) || db::now() >= last_sync + i64::from(s.scan_hours) * 3600 {
+        if app.sync_now.load(Relaxed) || db::now() >= s.next_scan(last_sync) {
             self.sync(&nas).await?;
             self.finder.release(); // 照片可能已经变化
             app.sync_now.store(false, Relaxed);
@@ -140,7 +140,7 @@ impl Scanner {
         }
         let settings = s.clone();
         if let Some(photo) = app.db.call(move |c| suggest::next_unsorted(c, &settings)).await? {
-            app.phase("scanning");
+            app.phase("recognising");
             let start = Instant::now();
             if self.analyze(&nas, photo, &s).await? {
                 app.timed(start.elapsed());
@@ -166,14 +166,14 @@ impl Scanner {
 
     async fn sync(&mut self, nas: &Photos) -> Result<()> {
         let app = &self.app;
-        app.phase("syncing");
+        app.phase("scanning");
         let _busy = app.nas_busy.lock().await;
         let snapshot = app.nas.check(sync::fetch(nas).await)?;
         let changes = sync::store(&app.db, snapshot).await?;
         app.db.tx(|c| suggest::derive_all(c, &Settings::load(c)?)).await?;
         app.refs_dirty.store(true, Relaxed);
         if changes != Default::default() {
-            app.event("info", format!("同步完成：新增 {} 张，移除 {} 张", changes.added, changes.removed)).await;
+            app.event("info", format!("扫描完成：新增 {} 张，移除 {} 张", changes.added, changes.removed)).await;
         }
         Ok(())
     }

@@ -123,8 +123,16 @@ fn item(c: &Connection, id: i64) -> Result<Item> {
             size: r.get(5)?, camera: r.get(6)?, live: r.get(7)?, albums, like: None }))?)
 }
 
-pub fn list(c: &Connection, tier: &str, offset: usize, limit: usize) -> Result<Vec<Group>> {
-    Ok(groups(c, &Settings::load(c)?)?.into_iter().filter(|g| g.tier == tier).skip(offset).take(limit).collect())
+/// 和网页上显示着的分组 `have`（每组是照片编号）核对：哪些已经不需要处理了（gone，每组第一张的编号）；
+/// 没显示的接着给出最多 `limit` 组，此外还有多少（left）。显示着的组后来又多了照片，先不算变化，处理完再列出剩下的。
+pub fn list(c: &Connection, tier: &str, have: &[Vec<i64>], limit: usize) -> Result<Value> {
+    let all: Vec<Group> = groups(c, &Settings::load(c)?)?.into_iter().filter(|g| g.tier == tier).collect();
+    let ids: Vec<HashSet<i64>> = all.iter().map(|g| g.photos.iter().map(|p| p.id).collect()).collect();
+    let (here, gone): (Vec<_>, Vec<_>) = have.iter().partition(|h| ids.iter().any(|g| h.iter().all(|id| g.contains(id))));
+    let shown: HashSet<i64> = here.into_iter().flatten().copied().collect();
+    let mut rest = all.into_iter().zip(ids).filter(|(_, g)| g.is_disjoint(&shown)).map(|(g, _)| g);
+    let next: Vec<Group> = rest.by_ref().take(limit).collect();
+    Ok(json!({"gone": gone.iter().filter_map(|h| h.first()).collect::<Vec<_>>(), "groups": next, "left": rest.count()}))
 }
 
 /// 进度：范围内的照片、已算指纹、已比较、读取失败
@@ -147,6 +155,7 @@ pub fn overview(c: &Connection, s: &Settings) -> Result<Value> {
 pub fn summary(c: &Connection) -> Result<Value> {
     let s = Settings::load(c)?;
     let mut out = overview(c, &s)?;
+    out["changes"] = c.total_changes().into(); // 网页凭它判断列表是否需要重新核对
     out["enabled"] = s.find_duplicates.into();
     out["inherit_albums"] = s.inherit_albums.into();
     out["keep_one"] = s.keep_one.into();

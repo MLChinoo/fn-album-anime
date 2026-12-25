@@ -117,6 +117,10 @@ CREATE TABLE IF NOT EXISTS removals (
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS removals_state ON removals (state);
+-- 飞牛里的相册封面：图片地址，以及它是图库里的哪张照片。不是图库里的照片（例如视频）时为 NULL
+CREATE TABLE IF NOT EXISTS album_covers (
+  album_id INTEGER PRIMARY KEY, url TEXT NOT NULL, photo_id INTEGER
+);
 ";
 
 /// 图片指纹随时可以重算，单独放一个文件，不进备份。

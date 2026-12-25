@@ -54,6 +54,18 @@ async fn details_missing_after_an_upgrade_are_fetched_first() {
     assert!(!World::open(w.dir.path(), None).await.sync_now.load(Relaxed));
 }
 
+async fn covers_missing_after_an_upgrade_are_fetched_first() {
+    let mut w = World::new(&[]).await;
+    w.nas.lock().unwrap().covers.insert(1, "/p/api/v1/stream/p/t/103/s/u103");
+    w.sql("DROP TABLE album_covers").await; // 0.3.2 的数据库
+    w.app = World::open(w.dir.path(), None).await;
+    assert!(w.app.sync_now.load(Relaxed), "不等定时扫描");
+    w.scanner = Scanner::new(w.app.clone(), Box::new(w.analyzed.clone()));
+    w.scan().await;
+    assert_eq!(w.text("SELECT album_id||'>'||ifnull(photo_id,'-') AS x FROM album_covers ORDER BY album_id").await, "1>103 2>- 3>- 9>-");
+    assert!(!World::open(w.dir.path(), None).await.sync_now.load(Relaxed));
+}
+
 async fn duplicates_are_compared_again_when_the_rules_change() {
     let (a, b, d) = (picture(7777), picture(8888), picture(9999));
     let mut w = World::with_pictures(&[(1, a.clone()), (2, toned(&a)), (3, b.clone()), (4, b.clone()), (201, d.clone()), (202, d)]).await;

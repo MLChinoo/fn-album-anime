@@ -83,8 +83,7 @@ async fn duplicates_are_found_and_sorted_by_kind() {
     w.scan().await;
     // 几乎相同的先单独成组；与改动过的那张只由建议保留的代表。已归类的也参与
     assert_eq!(w.duplicates().await, "cropped:202,201 different:102,3 same:102,2,1");
-    let all = w.app.db.call(|c| duplicates::list(c, "same", 0, 10)).await.unwrap();
-    let v = serde_json::to_value(&all[0]).unwrap();
+    let v = &w.app.db.call(|c| duplicates::list(c, "same", &[], 10)).await.unwrap()["groups"][0];
     assert_eq!((&v["photos"][0]["albums"], &v["photos"][0]["match"], &v["photos"][0]["width"]), (&json!(["角色1"]), &Value::Null, &json!(1102)));
     assert!(v["photos"][1]["match"]["score"].as_f64().unwrap() > 0.99);
 
@@ -102,6 +101,40 @@ async fn duplicates_are_found_and_sorted_by_kind() {
     w.sync().await;
     assert_eq!(w.text("SELECT count(*) AS x FROM dup_compared").await, (before + 2).to_string());
     assert_eq!(w.duplicates().await, "cropped:202,201 different:102,3 same:102,2,1 same:103,6");
+}
+
+async fn an_open_page_catches_up_with_new_groups() {
+    let (a, b, d) = (picture(7777), picture(8888), picture(9999));
+    let mut w = World::with_pictures(&[(1, a.clone()), (2, a.clone()), (3, b.clone()), (4, b.clone())]).await;
+    w.sync().await;
+    // 网页上显示着 have，后端回答：不需要处理了的、接着给出的、还剩几组
+    let ask = async |w: &World, have: &[&[i64]], limit: usize| {
+        let have: Vec<Vec<i64>> = have.iter().map(|g| g.to_vec()).collect();
+        let r = w.app.db.call(move |c| duplicates::list(c, "same", &have, limit)).await.unwrap();
+        let groups: Vec<String> = r["groups"].as_array().unwrap().iter().map(|g| g["photos"].as_array().unwrap().iter().map(|p| p["id"].to_string()).collect::<Vec<_>>().join(",")).collect();
+        format!("去掉 {}；加上 {}；还有 {}", r["gone"], groups.join(" "), r["left"])
+    };
+    assert_eq!(ask(&w, &[], 1).await, "去掉 []；加上 4,3；还有 1", "新照片在前");
+    assert_eq!(ask(&w, &[&[4, 3]], 0).await, "去掉 []；加上 ；还有 1");
+    // 新找到一组；另外 7 和 3、4 一样，而且更清晰
+    {
+        let mut n = w.nas.lock().unwrap();
+        for (id, picture) in [(5, &d), (6, &d), (7, &b)] {
+            n.photos.insert(id, "1:0.4".into());
+            n.pictures.insert(id, png(picture));
+            n.sizes.insert(id, (1000 + id, 1000, 5000));
+        }
+    }
+    w.sync().await;
+    assert_eq!(w.duplicates().await, "same:2,1 same:6,5 same:7,4,3");
+    assert_eq!(ask(&w, &[&[2, 1], &[4, 3]], 20).await, "去掉 []；加上 6,5；还有 0", "正在看的组不会突然变样");
+    // 在别处处理完一组
+    w.resolve(&[(&[2, 1], &[1])]).await.unwrap();
+    assert_eq!(ask(&w, &[&[2, 1], &[4, 3], &[6, 5]], 20).await, "去掉 [2]；加上 ；还有 0");
+    // 组里少了一张：旧的去掉，换成现在的样子
+    w.resolve(&[(&[7, 4, 3], &[3])]).await.unwrap();
+    w.sql("DELETE FROM dup_dismissed").await;
+    assert_eq!(ask(&w, &[&[7, 4, 3], &[6, 5]], 20).await, "去掉 [7]；加上 7,4；还有 0");
 }
 
 async fn duplicates_follow_the_scan_range() {

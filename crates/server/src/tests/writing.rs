@@ -18,6 +18,7 @@ async fn undo_window_delays_writing() {
 
 async fn new_characters_get_an_album_after_the_undo_window() {
     let mut w = World::new(&[(1, "5:0"), (2, "5:0.02"), (3, "5:0.03"), (4, "1:0.05 5:0.4"), (5, "6:0")]).await;
+    w.nas.lock().unwrap().covers.insert(10, "/p/api/v1/stream/p/t/4/s/u4");
     w.scan().await;
     assert_eq!(w.tiers().await, "1=unknown 2=unknown 3=unknown 4=high 5=unknown");
     // 撤销后不留下任何东西
@@ -37,6 +38,7 @@ async fn new_characters_get_an_album_after_the_undo_window() {
     w.write_all().await;
     assert_eq!(w.log(), ["新建新人:{1, 4}", "加入1:[4]"]);
     assert_eq!(w.text("SELECT id||name||enabled||gone||photo_count AS x FROM albums WHERE name='新人'").await, "10新人102");
+    assert_eq!(w.text("SELECT photo_id AS x FROM album_covers WHERE album_id=10").await, "4", "封面也跟着飞牛");
     assert_eq!(w.text("SELECT photo_id||'>'||album_id||state AS x FROM writes ORDER BY 1").await, "1>10done 4>10done 4>1done");
 
     // 新相册立即作为参考，同一角色的其他照片得到建议；再次输入名字时直接加入

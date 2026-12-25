@@ -103,6 +103,16 @@ impl World {
         self.text("SELECT photo_id||'>'||album_id AS x FROM proposals ORDER BY photo_id, album_id").await
     }
 
+    /// 任务页的数字，如 "27 = 20 sorted + 7 new; 识别 0/7"
+    async fn counts(&self) -> String {
+        let p = self.app.db.call(|c| crate::suggest::progress(c, &Settings::load(c)?)).await.unwrap();
+        let places = [(p.sorted, "sorted"), (p.writing, "writing"), (p.ignored, "ignored"), (p.review, "review"), (p.new, "new")];
+        assert_eq!(places.iter().map(|(n, _)| n).sum::<i64>(), p.total, "每张只算在一处");
+        let list: Vec<_> = places.iter().filter(|(n, _)| *n > 0).map(|(n, place)| format!("{n} {place}")).collect();
+        let skipped = if p.skipped > 0 { format!("; 跳过 {}", p.skipped) } else { String::new() };
+        format!("{} = {}; 识别 {}/{}{skipped}", p.total, list.join(" + "), p.recognised, p.recognised + p.pending)
+    }
+
     async fn write_all(&self) {
         while engine::write_step(&self.app).await.unwrap().is_zero() {}
     }

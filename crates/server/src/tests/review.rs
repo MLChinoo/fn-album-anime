@@ -1,7 +1,7 @@
 //! 审核：用户的决定与撤销。
 
 use super::*;
-use crate::{review, suggest};
+use crate::{review, suggest, writer};
 
 test! {
 
@@ -22,13 +22,46 @@ async fn confirm_group_writes_once_and_verifies() {
     assert_eq!((w.tiers().await, w.proposals().await), ("3=maybe".into(), "3>1".into()));
 }
 
+async fn task_page_counts_every_photo_once() {
+    // 2 画了两个角色，5 读不出来。另有 20 张用户自己归类的
+    let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.05 2:0.06"), (3, "1:0.05"), (4, "5:0"), (5, "bad"), (6, "1:0.05"), (7, "1:0.05")]).await;
+    assert_eq!(w.counts().await, "27 = 20 sorted + 7 new; 识别 0/7");
+    w.scan().await;
+    assert_eq!(w.counts().await, "27 = 20 sorted + 7 review; 识别 7/7");
+    w.group(1, &[1, 2, 3], &[]).await;
+    w.app.db.tx(|c| review::ignore(c, &[4, 7])).await.unwrap();
+    let waiting = "27 = 20 sorted + 2 writing + 2 ignored + 3 review; 识别 7/7";
+    assert_eq!(w.counts().await, waiting, "2 的另一个角色还要用户决定");
+    w.sql("UPDATE writes SET state='failed'").await;
+    assert_eq!(w.counts().await, waiting, "写入失败的不能算已归类");
+    w.app.db.tx(|c| writer::resume(c)).await.unwrap();
+    w.write_all().await;
+    assert_eq!(w.counts().await, "27 = 22 sorted + 2 ignored + 3 review; 识别 7/7");
+    w.group(2, &[2], &[]).await;
+    assert_eq!(w.counts().await, "27 = 23 sorted + 2 ignored + 2 review; 识别 7/7");
+    // 用户在飞牛里：移出 1，删除 5，自己归类 4 和 6
+    {
+        let mut n = w.nas.lock().unwrap();
+        n.albums.get_mut(&1).unwrap().remove(&1);
+        n.photos.remove(&5);
+        n.albums.get_mut(&2).unwrap().extend([4, 6]);
+    }
+    w.sync().await;
+    assert_eq!(w.counts().await, "26 = 24 sorted + 1 ignored + 1 review; 识别 4/4", "自己归类的不再需要识别");
+    let summary = w.app.db.call(|c| review::summary(c)).await.unwrap();
+    assert_eq!(["high", "maybe", "unknown", "ignored"].map(|t| summary[t].as_i64().unwrap()).iter().sum::<i64>(), 2, "和审核页一致");
+    // 换了识别模型，除了用户自己归类的都要重新识别：已经处理完的不能变回待识别
+    w.sql("UPDATE photos SET scan='pending', tier=NULL").await;
+    assert_eq!(w.counts().await, "26 = 24 sorted + 1 ignored + 1 new; 识别 0/4");
+}
+
 async fn held_photos_wait_for_individual_review() {
     // 4 画了两个角色；5 本来就是待确认，日期最新
     let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.05"), (3, "1:0.05"), (4, "1:0.05 2:0.06"), (5, "2:0.15")]).await;
     w.scan().await;
     let list = async |w: &World| {
-        let l = w.app.db.call(|c| review::list(c, "maybe", "", 0, 60)).await.unwrap();
-        l.iter().map(|p| format!("{}<{}", p["id"], p["moved_from"].as_str().unwrap_or("-"))).collect::<Vec<_>>().join(" ")
+        let l = w.app.db.call(|c| review::list(c, "maybe", "", &[], 60)).await.unwrap();
+        l["photos"].as_array().unwrap().iter().map(|p| format!("{}<{}", p["id"], p["moved_from"].as_str().unwrap_or("-"))).collect::<Vec<_>>().join(" ")
     };
     let batch = w.group(1, &[1], &[2, 4, 999]).await;
     assert_eq!(w.tiers().await, "2=maybe 3=high 4=maybe 5=maybe");
@@ -69,7 +102,8 @@ async fn ignored_photos_can_be_listed_and_put_back() {
         w.app.db.tx(move |c| review::ignore(c, ids)).await.unwrap();
     }
     let list = async |w: &World| {
-        let (l, n) = w.app.db.call(|c| Ok((review::list(c, "ignored", "", 0, 60)?, review::summary(c)?["ignored"].clone()))).await.unwrap();
+        let (l, n) = w.app.db.call(|c| Ok((review::list(c, "ignored", "", &[], 60)?, review::summary(c)?["ignored"].clone()))).await.unwrap();
+        let l = l["photos"].as_array().unwrap();
         assert_eq!(n, l.len());
         l.iter().map(|p| p["id"].to_string()).collect::<Vec<_>>().join(" ")
     };
@@ -81,6 +115,36 @@ async fn ignored_photos_can_be_listed_and_put_back() {
     assert_eq!(w.app.db.tx(|c| review::unignore(c, &[1, 2, 4, 999])).await.unwrap(), 2);
     assert_eq!(w.tiers().await, "1=high 2=unknown 4=unknown", "回到原来的分档");
     assert_eq!(list(&w).await, "");
+}
+
+async fn an_open_page_catches_up_without_missing_any() {
+    let mut w = World::new(&[(1, "1:0.4"), (2, "1:0.4"), (3, "1:0.4")]).await;
+    w.scan().await;
+    // 网页上有 have，后端回答：不在了的、接着给出的、还剩几张
+    let ask = async |w: &World, have: &'static [i64], limit: usize| {
+        let r = w.app.db.call(move |c| review::list(c, "unknown", "", have, limit)).await.unwrap();
+        let ids = |v: &serde_json::Value| v.as_array().unwrap().iter().map(|p| p.get("id").unwrap_or(p).to_string()).collect::<Vec<_>>().join(" ");
+        (ids(&r["gone"]), ids(&r["photos"]), r["left"].as_i64().unwrap())
+    };
+    let changes = async |w: &World| w.app.db.call(|c| review::summary(c)).await.unwrap()["changes"].as_u64().unwrap();
+    let answer = |gone: &str, new: &str, left| (gone.to_string(), new.to_string(), left);
+    assert_eq!(ask(&w, &[], 2).await, answer("", "3 2", 1));
+    let before = changes(&w).await;
+    assert_eq!((w.scanner.step().await.unwrap(), changes(&w).await), (Next::Idle, before), "空闲时不变，网页不用反复核对");
+
+    // 又识别出 4、5，排在最前；同时 2 在别处归类了
+    {
+        let mut n = w.nas.lock().unwrap();
+        n.photos.extend([(4, "1:0.4".into()), (5, "2:0.4".into())]);
+        n.albums.get_mut(&1).unwrap().insert(2);
+    }
+    w.sync().await;
+    assert_ne!(changes(&w).await, before);
+    assert_eq!(ask(&w, &[3, 2], 0).await, answer("2", "", 3), "只核对，不往下读");
+    assert_eq!(ask(&w, &[3], 2).await, answer("", "5 4", 1), "新来的也给出来，不会因为排在前面而漏掉");
+    assert_eq!(ask(&w, &[3, 5, 4], 60).await, answer("", "1", 0));
+    assert_eq!(ask(&w, &[3, 5, 4, 1], 60).await, answer("", "", 0));
+    assert_eq!(ask(&w, &[999, 100], 60).await, answer("999 100", "5 4 3 1", 0), "不存在的、不在这一档的都算不在了");
 }
 
 async fn recycling_needs_a_listed_photo_and_can_be_undone() {

@@ -3,13 +3,13 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{Ids, Page, Reply, Shared, bad, conflict, ok};
+use super::{Ids, Reply, Shared, bad, conflict, ok};
 use crate::app::App;
 use crate::duplicates;
 use crate::settings::Settings;
@@ -17,7 +17,7 @@ use crate::settings::Settings;
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/duplicates", get(summary))
-        .route("/duplicates/groups", get(groups))
+        .route("/duplicates/groups", post(groups))
         .route("/duplicates/start", post(start))
         .route("/duplicates/resolve", post(resolve))
         .route("/duplicates/dismiss", post(dismiss))
@@ -31,8 +31,16 @@ async fn summary(State(app): Shared) -> Reply {
     Ok(Json(out))
 }
 
-async fn groups(State(app): Shared, Query(p): Query<Page>) -> Reply {
-    Ok(Json(json!(app.db.call(move |c| duplicates::list(c, &p.tier, p.offset as usize, p.limit.min(100) as usize)).await?)))
+#[derive(Deserialize)]
+struct Wanted {
+    tier: String,
+    #[serde(default)]
+    have: Vec<Vec<i64>>,
+    limit: usize,
+}
+
+async fn groups(State(app): Shared, Json(f): Json<Wanted>) -> Reply {
+    Ok(Json(app.db.call(move |c| duplicates::list(c, &f.tier, &f.have, f.limit.min(100))).await?))
 }
 
 async fn start(State(app): Shared) -> Reply {

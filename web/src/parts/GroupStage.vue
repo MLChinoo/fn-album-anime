@@ -7,8 +7,8 @@ import Hero from './Hero.vue'
 import PhotoTile from './PhotoTile.vue'
 import Portrait from './Portrait.vue'
 
-/** 一个角色的待审核照片。大图是相册里已有的，用来对照 */
-defineProps<{ group: Group; album?: Album; photos: GroupPhoto[]; moved: Set<number>; loading: boolean; place: number; of: number }>()
+/** 一个角色的待审核照片。大图是相册里已有的，用来对照。cut 表示照片太多，只显示了一批；added 是打开以后新来、接在最后的张数 */
+defineProps<{ group: Group; album?: Album; photos: GroupPhoto[]; cut: boolean; added: number; moved: Set<number>; loading: boolean; place: number; of: number }>()
 const emit = defineEmits<{ toggle: [id: number]; zoom: [id: number]; choose: [] }>()
 const no = ref<HTMLElement>()
 onMounted(() => scramble(no.value!, 420))
@@ -26,11 +26,11 @@ onMounted(() => scramble(no.value!, 420))
       <template #number>
         <p class="place" :aria-label="`第 ${place} 个，共 ${of} 个`"><span ref="no" class="ef-hollow-no">{{ pad(place) }}</span><span class="ef-field">/ {{ pad(of) }}</span></p>
       </template>
-      <template #picture><Portrait :album="album" size="m" /></template>
+      <template #picture><Portrait :album="album" big /></template>
       <template v-if="album" #plate>相册里已有 {{ num(album.photo_count) }} 张</template>
     </Hero>
 
-    <h2 class="ef-bar-title">照片<small>{{ group.count > photos.length && photos.length ? `先显示最像的 ${photos.length} 张。` : '' }}拿不准或认错的，点一下移到待确认。</small></h2>
+    <h2 class="ef-bar-title">照片<small>{{ cut && group.count > photos.length ? `先显示其中 ${photos.length} 张。` : added ? `新增的 ${added} 张在最后。` : '' }}拿不准或认错的，点一下移到待确认。</small></h2>
     <ul class="wall">
       <template v-if="loading"><li v-for="i in Math.min(group.count, 60)" :key="-i" class="empty" /></template>
       <li v-for="(p, i) in photos" :key="p.id">
@@ -50,7 +50,7 @@ onMounted(() => scramble(no.value!, 420))
 .place { display: flex; flex-direction: column; align-items: flex-end; gap: 0.9rem; }
 .place .ef-hollow-no { font-size: clamp(8rem, 9vw, 13rem); }
 .place .ef-field { color: var(--ef-ink); font-size: 1rem; font-weight: 600; }
-.portrait { --head: 0.95; background: var(--ef-hatch); }
+.portrait { background: var(--ef-hatch); }
 .ef-bar-title { margin: 1.6rem 0 1rem; }
 .also { position: absolute; bottom: 0; left: 0; z-index: 1; max-width: calc(100% - 1.4rem); padding: 0.1rem 0.5rem; overflow: hidden; background: #161616; color: #ededed; font-size: 0.75rem; text-overflow: ellipsis; white-space: nowrap; }
 .empty { aspect-ratio: 3 / 4; background: var(--ef-chip); }

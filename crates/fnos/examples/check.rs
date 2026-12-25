@@ -1,5 +1,7 @@
 //! 用已保存的会话对真实 NAS 做只读检查。用法：check <会话文件>
 
+use std::collections::BTreeMap;
+
 use fnos::{Error, Photos, Session, fetch_fingerprint};
 
 #[tokio::main]
@@ -23,5 +25,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("第一个相册：列表 {} 张，标称 {} 张", photos.len(), albums[0].photo_count);
     let (bytes, kind) = api.image(gallery.iter().find_map(|p| p.medium_url()).ok_or("没有缩略图")?).await?;
     println!("缩略图 {} 字节，{kind}", bytes.len());
+
+    // 相册封面：地址是什么样子，是不是图库里的照片。编号和 uuid 不显示出来
+    let mut shapes: BTreeMap<String, usize> = BTreeMap::new();
+    for a in &albums {
+        let shown = gallery.iter().find(|p| !p.uuid.is_empty() && a.poster_url.contains(&p.uuid));
+        let shape: Vec<_> = a.poster_url.split('/').map(|x| match shown {
+            Some(p) if x == p.uuid => "{uuid}",
+            Some(p) if x == p.id.to_string() => "{照片}",
+            _ if x == a.album_id.to_string() => "{相册}",
+            _ if x.len() > 12 || (x.len() > 2 && x.bytes().all(|b| b.is_ascii_digit())) => "{其他}",
+            _ => x,
+        }).collect();
+        *shapes.entry(format!("{}（{}）", shape.join("/"), shown.map_or("图库里没有", |p| &p.category))).or_default() += 1;
+    }
+    println!("封面地址：{shapes:#?}");
+    if let Some(a) = albums.iter().find(|a| !a.poster_url.is_empty()) {
+        let (bytes, kind) = api.image(&a.poster_url).await?;
+        println!("封面 {} 字节，{kind}", bytes.len());
+    }
     Ok(())
 }

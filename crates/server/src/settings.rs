@@ -24,7 +24,7 @@ pub struct Settings {
     pub threads: u32,
     /// 跳过 HEIC 和相机 RAW（基本都是实拍照片）
     pub skip_camera: bool,
-    /// 只处理这段日期内的未归类照片，如 "2025-01-01"，含首尾；参考图不受限制
+    /// 只统计和识别这段日期内的照片，如 "2025-01-01"，含首尾；参考图不受限制
     pub since: Option<String>,
     pub until: Option<String>,
     pub paused: bool,
@@ -61,6 +61,11 @@ impl Settings {
         db::set(c, "settings", self)
     }
 
+    /// 上次扫描图库是 `last`，下次应该在什么时候
+    pub fn next_scan(&self, last: i64) -> i64 {
+        last + i64::from(self.scan_hours) * 3600
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(0.0 < self.high && self.high <= self.maybe && self.maybe <= 0.3, "阈值应满足 0 < 高把握 ≤ 待确认 ≤ 0.3");
         ensure!((0.0..=0.5).contains(&self.min_area), "人物最小面积应在 0–50% 之间");
@@ -69,7 +74,7 @@ impl Settings {
         ensure!((1..=8).contains(&self.threads), "线程数应在 1–8 之间");
         ensure!((MIN_LIKENESS..=1.0).contains(&self.min_similarity), "最低相似度应在 {:.0}–100% 之间", MIN_LIKENESS * 100.0);
         if let Some((a, b)) = &self.window {
-            ensure!(is_time(a) && is_time(b) && a != b, "运行时段格式应为 23:00，且起止不同");
+            ensure!(is_time(a) && is_time(b) && a != b, "识别时段格式应为 23:00，且起止不同");
         }
         ensure!([&self.since, &self.until].into_iter().flatten().all(|d| is_date(d)), "日期格式应为 2025-01-01");
         if let (Some(a), Some(b)) = (&self.since, &self.until) {

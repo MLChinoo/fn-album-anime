@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { api, type DupGroup, type DupSummary, type DupTier, type Settings } from '../api'
+import { api, type DupGroup, type DupSummary, type DupTier, type Rest, type Settings } from '../api'
 import ActionBar from '../parts/ActionBar.vue'
 import Blank from '../parts/Blank.vue'
 import Closing from '../parts/Closing.vue'
@@ -11,6 +11,7 @@ import Tabs from '../parts/Tabs.vue'
 import { complain, notify, num, offerUndo, phaseText, range, store, usePoll, useRun } from '../store'
 
 const PAGE = 20
+const MOST = 100
 const tabs: { id: DupTier; name: string; hint: string }[] = [
   { id: 'same', name: '几乎相同', hint: '只有尺寸、格式或压缩不同，已替你选好要删的' },
   { id: 'cropped', name: '裁剪过', hint: '一张是另一张的一部分，由你选择' },
@@ -20,6 +21,8 @@ const tab = ref<DupTier>('same')
 const summary = ref<DupSummary | null>(null)
 const scope = ref('')
 const groups = ref<DupGroup[]>([])
+/** 还有多少组没显示 */
+const rest = ref(0)
 const removed = ref(new Map<number, Set<number>>()) // 组内第一张的编号 → 要删的
 const loading = ref(false)
 const { run, busy } = useRun()
@@ -34,7 +37,10 @@ const percent = computed(() => {
 })
 const refresh = usePoll(async () => {
   summary.value = await api<DupSummary>('GET', '/duplicates')
-  if (groups.value.length < PAGE && !loading.value && summary.value.groups[tab.value] > groups.value.length) await more()
+  if (loading.value || summary.value.changes === seen) return
+  // 不足一页，或者已经全部显示：新找到的直接接在后面。太多时等用户点“显示更多”
+  const room = groups.value.length < PAGE || (!rest.value && groups.value.length < MOST)
+  await read({ limit: room ? PAGE : 0, quiet: seen !== undefined || !!groups.value.length })
 }, 5)
 void loadScope(async () => {
   const s = await api<Settings>('GET', '/settings')
@@ -49,34 +55,43 @@ const careful = (g: DupGroup) => g.photos.some((p) => p.camera || p.live || !(p.
 const suggest = (g: DupGroup) => new Set(g.tier === 'same' && !careful(g) ? g.photos.slice(1).map((p) => p.id) : [])
 
 let wanted = 0
+/** 核对到了数据库的哪次改动 */
+let seen: number | undefined
+/** 别处处理完的刚去掉，后面的组移了位置：稍等再接受删除，免得点到别的组 */
+let settled = 0
 let retract = () => {}
-/** 查重进行中列表会插入新的组，所以往前多读一些，重复的跳过 */
-async function more(fresh = false) {
+/** 和后端核对：不需要处理了的去掉，还没显示的接在后面。again 是按顺序重新读一遍，quiet 是后台核对，不显示进度和错误 */
+async function read({ limit = PAGE, again = false, quiet = false } = {}) {
   const ticket = ++wanted
-  loading.value = true
-  const have = fresh ? 0 : groups.value.length
+  if (!quiet) loading.value = true
+  seen = summary.value?.changes
   try {
-    const limit = fresh ? Math.min(Math.max(PAGE, groups.value.length), 100) : Math.min(have, 80) + PAGE
-    const list = await api<DupGroup[]>('GET', `/duplicates/groups?tier=${tab.value}&offset=${Math.max(0, have - 80)}&limit=${limit}`)
+    const have = again ? [] : groups.value.map((g) => g.photos.map((p) => p.id))
+    const r = await api<Rest & { groups: DupGroup[] }>('POST', '/duplicates/groups', { tier: tab.value, have, limit })
     if (ticket !== wanted) return // 已经切换了分类，或有更新的请求
     retract()
-    const before = new Map(groups.value.map((g) => [key(g), { ids: ids(g), removed: removed.value.get(key(g))! }]))
-    if (fresh) [groups.value, removed.value] = [[], new Map()]
-    const seen = new Set(groups.value.flatMap((g) => g.photos.map((p) => p.id)))
-    for (const g of list.filter((g) => !g.photos.some((p) => seen.has(p.id)))) {
-      groups.value.push(g)
-      const old = before.get(key(g))
-      removed.value.set(key(g), old?.ids === ids(g) ? old.removed : suggest(g)) // 重新读取时保留用户已经点选的
+    const old = new Map(groups.value.map((g) => [ids(g), removed.value.get(key(g))!]))
+    const gone = new Set(again ? groups.value.map(key) : r.gone)
+    if (!again) {
+      if (viewing.value && gone.delete(viewing.value.key)) seen = undefined // 正在对比的先留着
+      if (gone.size) settled = performance.now() + 700
     }
+    for (const g of r.groups) removed.value.set(key(g), old.get(ids(g)) ?? suggest(g)) // 重新读取时保留用户已经点选的
+    if (gone.size || r.groups.length) groups.value = [...groups.value.filter((g) => !gone.has(key(g))), ...r.groups]
+    rest.value = r.left
   } catch (e) {
     if (ticket !== wanted) return
+    seen = undefined
+    if (quiet) return // 断线由顶部横幅提示
     retract()
     retract = complain(e)
   } finally {
     if (ticket === wanted) loading.value = false
   }
 }
-watch(tab, () => { viewing.value = null; [groups.value, removed.value] = [[], new Map()]; void more(true) })
+/** 从头重新读，已经显示了多少就读多少 */
+const reread = () => read({ limit: Math.min(Math.max(PAGE, groups.value.length), MOST), again: true })
+watch(tab, () => { viewing.value = null; [groups.value, removed.value, rest.value] = [[], new Map(), 0]; void read() })
 
 function toggle(g: DupGroup, id: number) {
   const set = removed.value.get(key(g))!
@@ -93,7 +108,7 @@ async function done(list: DupGroup[], batch: number, text: string, seconds: numb
   groups.value = groups.value.filter((g) => !gone.has(key(g)))
   offerUndo(batch, text, seconds, async () => {
     void refresh()
-    await more(true)
+    await reread()
     if (viewing.value) show(key(list[0])) // 正在对比时回到刚才那组
   })
   await refresh()
@@ -101,10 +116,11 @@ async function done(list: DupGroup[], batch: number, text: string, seconds: numb
 const send = async (list: DupGroup[]) => {
   const body = list.map((g) => ({ photos: g.photos.map((p) => p.id), remove: [...removed.value.get(key(g))!] }))
   const r = await api<{ batch: number; removing: number; undo_seconds: number }>('POST', '/duplicates/resolve', { groups: body })
-    .catch((e) => { void more(true); throw e }) // 多半是页面过时，重新读取
+    .catch((e) => { void reread(); throw e }) // 多半是页面过时，重新读取
   await done(list, r.batch, `${r.removing} 张将移到飞牛回收站`, r.undo_seconds)
 }
 const keepAll = (g: DupGroup) => run(async () => {
+  if (performance.now() < settled) return
   const r = await api<{ batch: number; undo_seconds: number }>('POST', '/duplicates/dismiss', { ids: g.photos.map((p) => p.id) })
   await done([g], r.batch, '这组都保留，不再提示', r.undo_seconds)
 })
@@ -117,7 +133,11 @@ const batch = computed(() => groups.value.filter((g) => {
   const n = removed.value.get(key(g))?.size ?? 0
   return g.tier === 'same' && n > 0 && n < g.photos.length && !careful(g)
 }))
-const remove = (g: DupGroup) => (removed.value.get(key(g))!.size === g.photos.length ? asking.value = [g] : void run(() => send([g])))
+function remove(g: DupGroup) {
+  if (performance.now() < settled) return
+  if (removed.value.get(key(g))!.size === g.photos.length) asking.value = [g]
+  else void run(() => send([g]))
+}
 const confirm = () => run(async () => {
   if (!asking.value) return
   try { await send(asking.value) } finally { asking.value = undefined }
@@ -141,7 +161,7 @@ watch([current, at], () => {
   if (!v) return
   if (!current.value) return void (viewing.value = null) // 这一类全部处理完了
   if (key(current.value) !== v.key) show(key(current.value))
-  if (at.value >= groups.value.length - 3 && !loading.value && (summary.value?.groups[tab.value] ?? 0) > groups.value.length) void more()
+  if (at.value >= groups.value.length - 3 && !loading.value && rest.value) void read()
 })
 const list = ref<HTMLElement>()
 let opened = 0
@@ -176,7 +196,7 @@ const start = () => run(async () => { await api('POST', '/duplicates/start', {})
       <p v-if="summary.error && store.state?.nas?.state === 'ok'" class="ef-notice" data-flag="出错"><span>{{ summary.error }}（会自动重试）</span></p>
       <p v-if="summary.remove_error" class="ef-notice" data-flag="出错"><span>上次有照片没有移到回收站：{{ summary.remove_error }}。照片仍在图库里，可以重新选择。</span></p>
 
-      <Blank v-if="!groups.length && loading" wait title="正在读取" en="Loading" />
+      <Blank v-if="!groups.length && (loading || rest)" wait title="正在读取" en="Loading" />
       <Blank v-else-if="!groups.length" :title="summary.incomplete ? '还缺少照片信息' : { same: '没有几乎相同的照片', cropped: '没有裁剪过的照片', different: '没有局部不同的照片' }[tab]" en="Duplicates">
         <p v-if="summary.incomplete">正在从飞牛读取分辨率和大小，读完后会列出来。</p>
         <p v-else>{{ left > 0 ? '还在查找中。' : summary.enabled ? '新增的照片会自动查重。' : '自动查重已在设置里关闭。' }}</p>
@@ -185,7 +205,7 @@ const start = () => run(async () => { await api('POST', '/duplicates/start', {})
       <div v-else ref="list" class="groups">
         <DuplicateGroup v-for="g in groups" :key="key(g)" :group="g" :removed="removed.get(key(g))!" :inherit="summary.inherit_albums" :busy="busy"
           @toggle="toggle(g, $event)" @zoom="show(key(g), $event)" @remove="remove(g)" @keep="keepAll(g)" />
-        <button v-if="summary.groups[tab] > groups.length" type="button" class="ef-btn more" :aria-busy="loading || undefined" @click="more()">显示更多</button>
+        <button v-if="rest" type="button" class="ef-btn more" :aria-busy="loading || undefined" @click="read()">显示更多</button>
       </div>
     </div>
     <ActionBar v-if="tab === 'same' && batch.length > 1" label="每组留下建议保留的那张，删除前会再问一次。">
@@ -194,7 +214,7 @@ const start = () => run(async () => { await api('POST', '/duplicates/start', {})
   </template>
 
   <Closing><Compare v-if="current && summary" :group="current" :start="viewing!.start" :removed="removed.get(key(current))!" :inherit="summary.inherit_albums" :busy="busy" :locked="!!asking" :after="back"
-    :position="`${at + 1} / ${num(Math.max(summary.groups[tab], groups.length))}`" :first="at === 0" :last="at === groups.length - 1"
+    :position="`${at + 1} / ${num(groups.length + rest)}`" :first="at === 0" :last="at === groups.length - 1"
     @close="viewing = null" @move="move" @toggle="toggle(current, $event)" @remove="remove(current)" @keep="keepAll(current)" /></Closing>
 
   <Closing><Confirm v-if="asking" :title="everything ? '整组照片都删除？' : `删除 ${amount} 张重复照片？`" action="移到回收站" removing :busy="busy" @close="asking = undefined" @confirm="confirm">

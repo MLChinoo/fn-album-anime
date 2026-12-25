@@ -60,13 +60,9 @@ fn ok() -> Reply {
     Ok(Json(json!({"ok": true})))
 }
 
-/// 列表的筛选和分页
+/// 列表的分页
 #[derive(Deserialize)]
 struct Page {
-    #[serde(default)]
-    tier: String,
-    #[serde(default)]
-    why: String,
     #[serde(default)]
     offset: u32,
     #[serde(default = "page_size")]

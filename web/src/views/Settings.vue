@@ -8,7 +8,7 @@ import Confirm from '../parts/Confirm.vue'
 import NasForm from '../parts/NasForm.vue'
 import NumberField from '../parts/NumberField.vue'
 import Secret from '../parts/Secret.vue'
-import { eta, num, pad, refreshState, store, time, usePoll, useRun } from '../store'
+import { eta, num, pad, refreshState, scope, store, time, usePoll, useRun } from '../store'
 
 const { run, busy } = useRun()
 const s = ref<Settings | null>(null)
@@ -92,7 +92,7 @@ const changePassword = () => run(async () => {
 const logout = () => run(async () => { await api('POST', '/logout', {}); await refreshState() })
 
 // ---- 目录 ----
-const parts = [['look', '外观'], ['nas', '飞牛连接'], ['recognise', '识别'], ['scan', '扫描'], ['duplicates', '查重'], ['download', '更新下载'], ['version', '版本'], ['password', '访问密码']]
+const parts = [['look', '外观'], ['nas', '飞牛连接'], ['scan', '扫描'], ['recognise', '识别'], ['duplicates', '查重'], ['download', '更新下载'], ['version', '版本'], ['password', '访问密码']]
 const here = ref('look')
 const place = (id: string) => document.getElementById(`set-${id}`)
 const jump = (id: string) => place(id)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
@@ -132,27 +132,29 @@ onUnmounted(() => removeEventListener('scroll', scrolled))
       </section>
 
       <form v-if="s" id="settings-form" novalidate @submit.prevent="save">
-        <section id="set-recognise">
-          <h2 class="ef-bar-title">识别</h2>
-          <label class="ef-setting"><span><b>高把握阈值</b><small>不超过这个值的可以整组确认。越小越准，数量越少。</small></span><span class="slide"><input v-model.number="s.high" type="range" min="0.05" max="0.2" step="0.005" :style="filled(s.high, 0.05, 0.2)" /><output class="num">{{ s.high.toFixed(3) }}</output></span></label>
-          <label class="ef-setting"><span><b>待确认阈值</b><small>不超过这个值的需要逐张确认，超过的算未识别。</small></span><span class="slide"><input v-model.number="s.maybe" type="range" min="0.1" max="0.3" step="0.005" :style="filled(s.maybe, 0.1, 0.3)" /><output class="num">{{ s.maybe.toFixed(3) }}</output></span></label>
-          <div class="ef-setting"><span><b>人物最小面积</b><small>画面里太小的人物不参与识别，可减少截图误报。</small></span><NumberField v-model="percent" label="人物最小面积" :min="0" :max="50" decimal unit="%" /></div>
-          <div class="ef-setting"><span><b>每个角色的参考图</b></span><NumberField v-model="s.references" label="每个角色的参考图" :min="3" :max="60" unit="张" /></div>
-          <div class="ef-setting"><span><b>小相册</b><small>少于这个数的相册，照片只逐张确认。</small></span><NumberField v-model="s.small_album" label="小相册" :min="0" :max="100" unit="张" /></div>
-          <label class="ef-setting"><span><b>跳过相机照片</b><small>HEIC 和相机 RAW 基本都是实拍。</small></span><input v-model="s.skip_camera" type="checkbox" role="switch" class="ef-switch" /></label>
-        </section>
-
         <section id="set-scan">
           <h2 class="ef-bar-title">扫描</h2>
+          <p class="muted">查看每张照片的时间、格式，以及有没有归类。</p>
           <div class="ef-setting top"><span><b>照片日期范围</b><small>按飞牛里显示的日期，含首尾两天。只限制要归类的照片，参考图不受影响；范围外未审核的照片会隐藏，放宽后恢复。</small></span>
             <div class="dates">
               <div class="pair"><input type="date" aria-label="最早" :value="s.since ?? ''" @change="s.since = value($event) || null" />到<input type="date" aria-label="最新" :value="s.until ?? ''" @change="s.until = value($event) || null" /></div>
               <div class="choices"><button v-for="[name, since] in presets" :key="name" type="button" :aria-pressed="s.since === since && !s.until" @click="setRange(since)">{{ name }}</button></div>
             </div>
           </div>
+          <label class="ef-setting"><span><b>跳过相机照片</b><small>HEIC 和相机 RAW 基本都是实拍，不需要识别。</small></span><input v-model="s.skip_camera" type="checkbox" role="switch" class="ef-switch" /></label>
           <p v-if="previewError" class="ef-notice" data-flag="出错">{{ previewError }}</p>
-          <p v-else-if="preview" class="effect">范围内有 {{ num(preview.unsorted) }} 张未归类照片，{{ preview.pending ? `${num(preview.pending)} 张还没识别` : '都已识别' }}<template v-if="eta(preview.pending, preview.seconds_per_photo)">，{{ eta(preview.pending, preview.seconds_per_photo) }}</template>。</p>
-          <div class="ef-setting"><span><b>检查新照片</b></span><NumberField v-model="s.scan_hours" label="检查新照片" before="每" :min="1" :max="168" unit="小时" /></div>
+          <p v-else-if="preview" class="effect">范围内{{ scope(preview.photos) }}{{ preview.photos.pending ? `还有 ${num(preview.photos.pending)} 张待识别` : '没有待识别的照片' }}<template v-if="eta(preview.photos.pending, preview.seconds_per_photo)">，{{ eta(preview.photos.pending, preview.seconds_per_photo) }}</template>。</p>
+          <div class="ef-setting"><span><b>自动扫描</b></span><NumberField v-model="s.scan_hours" label="自动扫描" before="每" :min="1" :max="168" unit="小时" /></div>
+        </section>
+
+        <section id="set-recognise">
+          <h2 class="ef-bar-title">识别</h2>
+          <p class="muted">用模型辨认照片里有哪些角色。</p>
+          <label class="ef-setting"><span><b>高把握阈值</b><small>不超过这个值的可以整组确认。越小越准，数量越少。</small></span><span class="slide"><input v-model.number="s.high" type="range" min="0.05" max="0.2" step="0.005" :style="filled(s.high, 0.05, 0.2)" /><output class="num">{{ s.high.toFixed(3) }}</output></span></label>
+          <label class="ef-setting"><span><b>待确认阈值</b><small>不超过这个值的需要逐张确认，超过的算未识别。</small></span><span class="slide"><input v-model.number="s.maybe" type="range" min="0.1" max="0.3" step="0.005" :style="filled(s.maybe, 0.1, 0.3)" /><output class="num">{{ s.maybe.toFixed(3) }}</output></span></label>
+          <div class="ef-setting"><span><b>人物最小面积</b><small>画面里太小的人物不参与识别，可减少截图误报。</small></span><NumberField v-model="percent" label="人物最小面积" :min="0" :max="50" decimal unit="%" /></div>
+          <div class="ef-setting"><span><b>每个角色的参考图</b></span><NumberField v-model="s.references" label="每个角色的参考图" :min="3" :max="60" unit="张" /></div>
+          <div class="ef-setting"><span><b>小相册</b><small>少于这个数的相册，照片只逐张确认。</small></span><NumberField v-model="s.small_album" label="小相册" :min="0" :max="100" unit="张" /></div>
           <label class="ef-setting"><span><b>只在指定时段识别</b></span><input type="checkbox" role="switch" class="ef-switch" :checked="!!s.window" @change="s.window = s.window ? null : ['23:00', '07:00']" /></label>
           <div v-if="s.window" class="ef-setting"><span><b>识别时段</b></span><div class="pair"><input type="time" aria-label="开始" :value="s.window[0]" @change="setWindow(0, $event)" />到<input type="time" aria-label="结束" :value="s.window[1]" @change="setWindow(1, $event)" /></div></div>
           <div class="ef-setting"><span><b>识别线程</b><small>N100 建议用 2。</small></span><NumberField v-model="s.threads" label="识别线程" :min="1" :max="8" unit="个" /></div>

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use anyhow::Result;
 use recognize::{Analysis, FEATURE_LEN, Reference, rank};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::db::{self, Db};
@@ -47,10 +48,39 @@ fn eligible(s: &Settings) -> String {
     format!("(p.scan<>'pending' OR p.m_url='') AND p.verdict IS NULL AND {} AND {} AND {UNSORTED}", kind_filter(s), in_range(s))
 }
 
-/// 范围内的未归类照片：总数、其中还没识别的
-pub fn count_unsorted(c: &Connection, s: &Settings) -> Result<(i64, i64)> {
-    Ok(c.query_row(&format!("SELECT count(*), ifnull(sum(p.scan='pending' AND p.m_url<>''),0) FROM photos p WHERE {} AND {} AND {UNSORTED}", kind_filter(s), in_range(s)),
-        [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+/// 日期范围内的照片扫描和识别到了哪里
+#[derive(Serialize)]
+pub struct Progress {
+    /// 总数，不含按设置跳过的相机照片
+    pub total: i64,
+    pub skipped: i64,
+    /// 需要识别的照片里，已经识别过的（包括识别不了的）和还没识别的。用户自己归类的不需要识别，都不算
+    pub recognised: i64,
+    pub pending: i64,
+    /// 总数里的每张照片只算在下面一处。已归类：在相册里，包括用户自己归类的
+    pub sorted: i64,
+    /// 用户确认了，还没写入
+    pub writing: i64,
+    pub ignored: i64,
+    /// 等用户决定，和审核页一致。多人图加入一个相册后，可能还有别的角色要决定，也算在这里
+    pub review: i64,
+    /// 扫描到了，等着识别
+    pub new: i64,
+}
+
+pub fn progress(c: &Connection, s: &Settings) -> Result<Progress> {
+    let mut q = c.prepare(&format!("SELECT CASE WHEN NOT ({}) THEN 'skipped' WHEN p.tier IS NOT NULL THEN 'review'
+            WHEN NOT ({UNSORTED}) THEN 'own' WHEN p.verdict='ignored' THEN 'ignored'
+            WHEN EXISTS (SELECT 1 FROM members m WHERE m.photo_id=p.id) THEN 'added'
+            WHEN EXISTS (SELECT 1 FROM writes w WHERE w.photo_id=p.id AND w.state<>'done') THEN 'writing' ELSE 'new' END,
+        count(*), sum(p.scan='pending' AND p.m_url<>'')
+        FROM photos p WHERE p.gone=0 AND {} GROUP BY 1", kind_filter(s), in_range(s)))?;
+    let found: HashMap<String, (i64, i64)> = q.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<Result<_, _>>()?;
+    let count = |place: &str| found.get(place).map_or(0, |f| f.0);
+    let (own, added, writing, ignored, review, new) = (count("own"), count("added"), count("writing"), count("ignored"), count("review"), count("new"));
+    let needed = added + writing + ignored + review + new;
+    let pending = found.iter().filter(|(place, _)| !["own", "skipped"].contains(&place.as_str())).map(|(_, f)| f.1).sum();
+    Ok(Progress { total: own + needed, skipped: count("skipped"), recognised: needed - pending, pending, sorted: own + added, writing, ignored, review, new })
 }
 
 fn ids(c: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<Vec<i64>> {

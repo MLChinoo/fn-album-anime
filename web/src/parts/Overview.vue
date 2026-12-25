@@ -1,20 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { api, type Settings, type Write } from '../api'
+import { api, type Write } from '../api'
 import { albums, num, phaseText, store, time, useRun } from '../store'
 import ActionBar from './ActionBar.vue'
 import Hero from './Hero.vue'
 import Portrait from './Portrait.vue'
+import ScanTimes from './ScanTimes.vue'
 import Thumb from './Thumb.vue'
 
-/** 没有高把握的照片时显示：最近加入了哪些，下次什么时候检查 */
+/** 没有高把握的照片时显示：最近加入了哪些，下次什么时候扫描 */
 const emit = defineEmits<{ go: [tab: 'maybe' | 'unknown'] }>()
 const recent = ref<Write[]>([])
-const hours = ref(0)
 const { run } = useRun()
 const load = () => run(async () => {
-  const [writes, settings] = await Promise.all([api<Write[]>('GET', '/writes?limit=100'), api<Settings>('GET', '/settings')])
-  hours.value = settings.scan_hours
+  const writes = await api<Write[]>('GET', '/writes?limit=100')
   // 一张照片可能加入了几个相册
   const seen = new Set<number>()
   recent.value = writes.filter((w) => w.state === 'done' && w.album && !seen.has(w.photo_id) && seen.add(w.photo_id)).slice(0, 12)
@@ -34,18 +33,15 @@ const title = computed(() => (left.value ? '高把握的已处理完' : idle.val
   <section class="overview">
     <Hero :title="title" en="Overview">
       <p v-if="store.tasks" class="lead">
-        {{ summary.maybe ? `还有 ${num(summary.maybe)} 张不太确定，需要逐张选择角色。` : summary.unknown ? `还有 ${num(summary.unknown)} 张没有认出来。` : idle ? '有新照片时会自动识别，再放到这里等你确认。' : `${phaseText(store.tasks)}。` }}
+        {{ summary.maybe ? `还有 ${num(summary.maybe)} 张不太确定，需要逐张选择角色。` : summary.unknown ? `还有 ${num(summary.unknown)} 张没有认出来。` : idle ? '扫描到新照片会自动识别，再放到这里等你确认。' : `${phaseText(store.tasks)}。` }}
       </p>
       <div class="ef-figs">
         <div><b>{{ num(store.state!.enabled_albums!) }}</b><span>个角色</span></div>
         <div :class="{ 'is-alert': left }"><b>{{ num(left) }}</b><span>待处理</span></div>
         <div><b>{{ num(summary.ignored) }}</b><span>已忽略</span></div>
       </div>
-      <ul v-if="store.tasks?.last_sync" class="ef-facts ef-field">
-        <li>上次检查 {{ time(store.tasks.last_sync) }}</li>
-        <li v-if="hours">下次检查 {{ time(store.tasks.last_sync + hours * 3600) }}</li>
-      </ul>
-      <template #picture><Portrait :album="star" size="m" /></template>
+      <ScanTimes />
+      <template #picture><Portrait :album="star" big /></template>
       <template v-if="star" #plate>最近加入「{{ star.name }}」</template>
     </Hero>
 
@@ -69,7 +65,7 @@ const title = computed(() => (left.value ? '高把握的已处理完' : idle.val
 .overview { container: stage / inline-size; padding: 1.25rem var(--ef-pad) 3rem; }
 .lead { margin: -0.4rem 0 1.1rem; color: var(--ef-ink-2); font-size: 1rem; }
 .ef-facts { margin-top: 1rem; }
-.portrait { --head: 0.95; background: var(--ef-hatch); }
+.portrait { background: var(--ef-hatch); }
 .ef-bar-title { margin: 2rem 0 1rem; }
 /* 最多 12 张，列数总能让每排都满 */
 .wall { grid-template-columns: repeat(6, minmax(0, 1fr)); }

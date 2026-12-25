@@ -11,7 +11,7 @@ use fnos::{Album, Error, Photos};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::app::App;
-use crate::{db, review};
+use crate::{db, review, sync};
 
 const BATCH: usize = 50;
 const MAX_ATTEMPTS: u32 = 3;
@@ -115,6 +115,7 @@ pub async fn step(app: &App, nas: &Photos, delay: i64) -> Result<Step> {
 fn adopt(c: &Connection, placeholder: i64, album: &Album) -> Result<()> {
     c.execute("INSERT INTO albums (id, name, photo_count, enabled) VALUES (?1,?2,?3,1) ON CONFLICT (id) DO UPDATE SET name=?2, gone=0",
         params![album.album_id, album.album_name, album.photo_count])?;
+    sync::put_cover(c, album)?;
     for table in ["writes", "decisions"] {
         c.execute(&format!("UPDATE OR REPLACE {table} SET album_id=? WHERE album_id=?"), [album.album_id, placeholder])?;
     }

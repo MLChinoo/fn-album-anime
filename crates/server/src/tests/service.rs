@@ -34,14 +34,21 @@ async fn api_requires_login_and_same_origin() {
         assert_eq!(call("GET", path, "", Value::Null).await.0, 401, "{path}");
     }
     assert_eq!(call("POST", "/review/group/1", "", json!({"accept": [1]})).await.0, 401);
+    let lists = [("/review/photos", json!({"tier": "high", "limit": 60})), ("/duplicates/groups", json!({"tier": "same", "have": [[1, 2]], "limit": 20}))];
+    for (path, body) in &lists {
+        assert_eq!(call("POST", path, "", body.clone()).await.0, 401, "{path}");
+    }
     assert_eq!(call("POST", "/setup", "", json!({"password": "short"})).await.0, 400);
     let (code, cookie, _) = call("POST", "/setup", "", json!({"password": "long enough"})).await;
     let cookie = cookie.unwrap();
     assert_eq!(code, 200);
     assert_eq!(call("POST", "/setup", "", json!({"password": "another one"})).await.0, 409, "只能设置一次");
 
-    for path in ["/albums", "/review", "/review/group/1", "/review/photos?tier=high", "/settings", "/update", "/tasks", "/events", "/writes", "/state"] {
+    for path in ["/albums", "/review", "/review/group/1", "/settings", "/update", "/tasks", "/events", "/writes", "/state"] {
         assert_eq!(call("GET", path, &cookie, Value::Null).await.0, 200, "{path}");
+    }
+    for (path, body) in lists {
+        assert_eq!(call("POST", path, &cookie, body).await.0, 200, "{path}");
     }
     let (code, _, image) = call("GET", "/photos/1/m", &cookie, Value::Null).await;
     assert_eq!((code, &image[..]), (200, &b"1:0.05"[..]));
@@ -58,11 +65,20 @@ async fn api_requires_login_and_same_origin() {
     assert_eq!(call("POST", "/settings/preview", "", json!({})).await.0, 401);
     for (since, want) in [("2026-01-01", 1), ("2026-01-02", 0)] {
         let (code, _, body) = call("POST", "/settings/preview", &cookie, json!({"since": since})).await;
-        assert_eq!((code, serde_json::from_slice::<Value>(&body).unwrap()["pending"].clone()), (200, json!(want)));
+        assert_eq!((code, serde_json::from_slice::<Value>(&body).unwrap()["photos"]["pending"].clone()), (200, json!(want)));
     }
     assert_eq!(call("POST", "/settings/preview", &cookie, json!({"since": "' OR 1"})).await.0, 400);
     let saved: Value = serde_json::from_slice(&call("GET", "/settings", &cookie, Value::Null).await.2).unwrap();
     assert_eq!(saved["since"], Value::Null, "预览不应保存");
+
+    let tasks: Value = serde_json::from_slice(&call("GET", "/tasks", &cookie, Value::Null).await.2).unwrap();
+    assert_eq!(tasks["next_scan"].as_i64().unwrap() - tasks["last_scan"].as_i64().unwrap(), 6 * 3600);
+    // 识别暂停时，“立即扫描”只扫描；恢复后不能无视识别时段
+    for paused in [true, false] {
+        assert_eq!(call("POST", "/tasks/pause", &cookie, json!({"paused": paused})).await.0, 200);
+        assert_eq!(call("POST", "/tasks/scan", &cookie, json!({})).await.0, 200);
+        assert_eq!((w.app.sync_now.swap(false, Relaxed), w.app.force.swap(false, Relaxed)), (true, !paused));
+    }
 
     // 别的网页冒用登录状态
     let r = http.post(format!("{url}/api/tasks/scan")).header("cookie", &cookie).header("origin", "http://127.0.0.1:1").send().await.unwrap();
@@ -77,20 +93,55 @@ async fn api_requires_login_and_same_origin() {
     }
 }
 
-async fn album_cover_shows_one_person_and_where_they_are() {
+async fn albums_show_the_cover_set_in_fnos() {
+    let mut w = World::new(&[]).await;
+    {
+        let mut n = w.nas.lock().unwrap();
+        n.photos.extend([(107, "1:0 2:0".into()), (106, "real 1:0".into()), (105, "1:0:0.4".into())]);
+        n.covers = [(1, "/p/api/v1/stream/p/t/105/s/u105"), (2, "/img/201"), (3, "/none/300/s/x")].into(); // 图库里的照片、别的图、读不出来的图
+    }
+    w.sync().await;
+    let (url, cookie) = sign_in(&w.app).await;
+    let get = async |path: &str| {
+        let r = client().get(format!("{url}/api/{path}")).header("cookie", &cookie).send().await.unwrap();
+        (r.status().as_u16(), r.bytes().await.unwrap().to_vec())
+    };
+    let album = async |id: i64| serde_json::from_slice::<Vec<Value>>(&get("albums").await.1).unwrap().into_iter().find(|a| a["id"] == id).unwrap();
+    let cover = async |id: i64| album(id).await["cover"].as_str().unwrap().to_owned();
+
+    // 网页据此让大图对准人物
+    let a = album(1).await;
+    assert_eq!((&a["cover"], &a["person"]["bbox"]), (&json!("photos/105"), &json!({"x0": 0, "y0": 0, "x1": 10, "y1": 10})));
+    assert!((a["person"]["area"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+    // 不是图库里的照片，就转交飞牛给的图；读不出来时显示自己选的一张
+    let (b, c) = (cover(2).await, cover(3).await);
+    assert!(b.starts_with("albums/2/cover/") && c.starts_with("albums/3/cover/") && album(2).await["person"].is_null());
+    assert_eq!(get(&format!("{b}/s")).await, (200, b"2:0".to_vec()));
+    assert_eq!(get(&format!("{c}/m")).await, (200, b"3:0".to_vec()));
+    // 飞牛没有给封面：用自己选的一张，没有识别过的相册用最新的
+    assert_eq!((cover(9).await, get("albums/9/cover/0/s").await.0), ("photos/900".into(), 404));
+
+    // 在飞牛里换了封面：扫描后跟着变，地址也变，浏览器不会继续用以前的图
+    w.nas.lock().unwrap().covers = [(1, "/p/api/v1/stream/p/t/107/s/u107"), (2, "/img/202"), (3, "")].into();
+    w.sync().await;
+    assert_eq!((cover(1).await, &album(1).await["person"]), ("photos/107".into(), &Value::Null), "有两个人物时不知道该对准谁");
+    assert!(cover(2).await.starts_with("albums/2/cover/") && cover(2).await != b);
+    assert_eq!(cover(3).await, "photos/302");
+    // 作封面的照片从图库里删掉了
+    w.nas.lock().unwrap().photos.remove(&107);
+    w.sync().await;
+    assert!(cover(1).await.starts_with("albums/1/cover/"));
+}
+
+async fn a_cover_is_chosen_when_fnos_has_none() {
     let mut w = World::new(&[]).await;
     // 最新的两张不适合：一张有两个人，一张是实拍
-    w.nas.lock().unwrap().photos.extend([(107, "1:0 2:0".into()), (106, "real 1:0".into()), (105, "1:0:0.4".into())]);
+    w.nas.lock().unwrap().photos.extend([(107, "1:0 2:0".into()), (106, "real 1:0".into())]);
     w.scan().await;
     let (url, cookie) = sign_in(&w.app).await;
     let r = client().get(format!("{url}/api/albums")).header("cookie", &cookie).send().await.unwrap().bytes().await.unwrap();
     let albums: Vec<Value> = serde_json::from_slice(&r).unwrap();
-    let find = |id: i64| albums.iter().find(|a| a["id"] == id).unwrap();
-    let a = find(1);
-    assert_eq!((&a["cover"], &a["person"]["bbox"]), (&json!(105), &json!({"x0": 0, "y0": 0, "x1": 10, "y1": 10})));
-    assert!((a["person"]["area"].as_f64().unwrap() - 0.4).abs() < 1e-6);
-    // 没有识别过的相册，用最新的一张
-    assert_eq!((&find(9)["cover"], &find(9)["person"]), (&json!(900), &Value::Null));
+    assert_eq!(albums.iter().find(|a| a["id"] == 1).unwrap()["cover"], "photos/105");
 }
 
 async fn offline_update_checks_signature_version_and_contents() {

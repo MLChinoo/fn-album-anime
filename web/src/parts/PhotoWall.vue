@@ -5,19 +5,21 @@ import { num, taken } from '../store'
 import ActionBar from './ActionBar.vue'
 import PhotoTile from './PhotoTile.vue'
 
-/** 图片墙：成批选中照片，插槽放操作按钮 */
-const props = defineProps<{ photos: Photo[]; more: boolean; loading: boolean }>()
+/** 图片墙：成批选中照片，插槽放操作按钮。left 是还没读的张数，added 是打开以后新来、接在最后的 */
+const props = defineProps<{ photos: Photo[]; left: number; added: number; loading: boolean }>()
 const emit = defineEmits<{ open: [index: number]; more: [] }>()
 const picked = defineModel<Set<number>>('picked', { required: true })
 const pick = (id: number) => { if (!picked.value.delete(id)) picked.value.add(id) }
 const allPicked = computed(() => props.photos.every((p) => picked.value.has(p.id)))
 const pickAll = () => { picked.value = new Set(allPicked.value ? [] : props.photos.map((p) => p.id)) }
+const label = computed(() => (picked.value.size ? `已选 ${num(picked.value.size)} 张` : `已显示 ${num(props.photos.length)} 张，${
+  props.left ? `往下翻还有 ${num(props.left)} 张` : props.added ? `新增的 ${num(props.added)} 张在最后` : '还没有选中'}`))
 
 const end = ref<HTMLElement>()
 const seen = new IntersectionObserver((e) => { if (e[0].isIntersecting) emit('more') }, { rootMargin: '600px' })
 onMounted(() => seen.observe(end.value!))
 // 窗口很大时，载入一页后末尾仍在附近，不会再有通知；重新观察一次才能接着载入
-watch(() => props.photos.length, () => { seen.disconnect(); if (end.value) seen.observe(end.value) }, { flush: 'post' })
+watch([() => props.photos.length, () => props.left > 0], () => { seen.disconnect(); if (end.value) seen.observe(end.value) }, { flush: 'post' })
 onUnmounted(() => seen.disconnect())
 </script>
 
@@ -32,8 +34,8 @@ onUnmounted(() => seen.disconnect())
         <p class="cap ef-field">{{ taken(p.taken).slice(0, 10) }}</p>
       </li>
     </ul>
-    <div ref="end" class="end"><div v-if="loading" class="ef-progress is-unknown" aria-label="正在载入"><i /></div><span v-else-if="!more" class="muted small">没有更多了</span></div>
-    <ActionBar :label="picked.size ? `已选 ${num(picked.size)} 张` : `已显示 ${num(photos.length)} 张，还没有选中`">
+    <div ref="end" class="end"><div v-if="loading" class="ef-progress is-unknown" aria-label="正在载入"><i /></div><span v-else-if="!left" class="muted small">没有更多了</span></div>
+    <ActionBar :label="label">
       <button type="button" class="ef-btn" @click="pickAll">{{ allPicked ? '取消全选' : `选中已显示的 ${photos.length} 张` }}</button>
       <slot />
     </ActionBar>

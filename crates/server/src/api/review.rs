@@ -17,7 +17,7 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/review", get(summary))
         .route("/review/group/{album}", get(group).post(decide_group))
-        .route("/review/photos", get(list))
+        .route("/review/photos", post(list))
         .route("/review/photos/{id}", post(decide_photo))
         .route("/review/photos/{id}/recycle", post(recycle))
         .route("/review/photos/{id}/restore", post(restore))
@@ -35,8 +35,18 @@ async fn group(State(app): Shared, Path(album): Path<i64>, Query(p): Query<Page>
     Ok(Json(json!(app.db.call(move |c| review::group(c, album, p.offset, p.limit.min(500))).await?)))
 }
 
-async fn list(State(app): Shared, Query(p): Query<Page>) -> Reply {
-    Ok(Json(json!(app.db.call(move |c| review::list(c, &p.tier, &p.why, p.offset, p.limit.min(200))).await?)))
+#[derive(Deserialize)]
+struct Wanted {
+    tier: String,
+    #[serde(default)]
+    why: String,
+    #[serde(default)]
+    have: Vec<i64>,
+    limit: usize,
+}
+
+async fn list(State(app): Shared, Json(f): Json<Wanted>) -> Reply {
+    Ok(Json(app.db.call(move |c| review::list(c, &f.tier, &f.why, &f.have, f.limit.min(200))).await?))
 }
 
 #[derive(Deserialize)]

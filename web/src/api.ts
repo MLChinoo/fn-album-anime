@@ -11,23 +11,32 @@ export interface State {
 export interface Group { album_id: number; name: string; count: number }
 /** 没认出来的原因：和现有角色都不像、可能是实拍、人物太小、读不出图片 */
 export type Why = 'other' | 'real' | 'small' | 'failed'
-export interface Summary { high: number; maybe: number; unknown: number; ignored: number; why: Partial<Record<Why, number>>; groups: Group[] }
+/** changes 是数据库改动过多少次，变了才需要重新核对列表 */
+export interface Summary { changes: number; high: number; maybe: number; unknown: number; ignored: number; why: Partial<Record<Why, number>>; groups: Group[] }
 export interface GroupPhoto { id: number; name: string; taken: string; distance: number; others: string | null }
 export interface Candidate { album_id: number; name: string; distance: number }
 export interface Box { x0: number; y0: number; x1: number; y1: number }
 export interface Person { bbox: Box; candidates: Candidate[] }
 export interface Photo { id: number; name: string; taken: string; people: Person[]; proposals: number[]; accepted: string[]; moved_from: string | null; why: Why }
+/** 和手上的列表核对的结果：不在了的（编号）、还没有的、此外还有多少没给出来 */
+export interface Rest { gone: number[]; left: number }
 export interface Album {
   id: number; name: string; photo_count: number; enabled: boolean
-  references: number; small: boolean; cover: number | null
-  /** 封面里的人物：位置以缩略图的像素计，area 是占整张图的比例 */
+  references: number; small: boolean
+  /** 封面图片的地址，前面加 /api/，后面加 /尺寸 */
+  cover: string | null
+  /** 封面里只有一个人物时，它的位置：以缩略图的像素计，area 是占整张图的比例 */
   person: { bbox: Box; area: number } | null
 }
+/** 照片在哪里：已归类、确认了还没写入、已忽略、等用户决定、等着识别。每张只算在一处 */
+export type Place = 'sorted' | 'writing' | 'ignored' | 'review' | 'new'
+/** 日期范围内的照片。total 不含按设置跳过的 skipped；recognised 和 pending 只算需要识别的，用户自己归类的不需要 */
+export interface Progress extends Record<Place, number> { total: number; skipped: number; recognised: number; pending: number }
 export interface Tasks {
-  phase: string; error: string | null; paused: boolean; last_sync: number | null
-  unsorted: number; pending: number; references_pending: number; failed: number
+  phase: string; error: string | null; paused: boolean; last_scan: number | null; next_scan: number | null
+  photos: Progress; seconds_per_photo: number; references_pending: number; failed: number
   writes_queued: number; writes_failed: number; writes_stopped: string | null
-  since: string | null; until: string | null; seconds_per_photo: number
+  since: string | null; until: string | null
   removing: number; duplicates: DupProgress | null
 }
 export interface Write { id: number; photo_id: number; album: string | null; state: 'queued' | 'writing' | 'done' | 'failed'; error: string | null; at: number }
@@ -35,7 +44,7 @@ export interface Event { at: number; level: string; message: string }
 export interface DupProgress { total: number; printed: number; compared: number; failed: number }
 export type DupTier = 'same' | 'cropped' | 'different'
 export interface DupSummary extends DupProgress {
-  enabled: boolean; min_similarity: number; inherit_albums: boolean; keep_one: boolean; groups: Record<DupTier, number>
+  changes: number; enabled: boolean; min_similarity: number; inherit_albums: boolean; keep_one: boolean; groups: Record<DupTier, number>
   incomplete: boolean; removing: number; remove_error: string | null; phase: string; error: string | null
 }
 export interface DupPhoto {
@@ -50,7 +59,7 @@ export interface Settings {
   find_duplicates: boolean; min_similarity: number; inherit_albums: boolean; keep_one: boolean
   proxy: string; mirror: string
 }
-export interface Preview { unsorted: number; pending: number; seconds_per_photo: number; duplicates: DupProgress & { groups: Record<DupTier, number> } }
+export interface Preview { photos: Progress; seconds_per_photo: number; duplicates: DupProgress & { groups: Record<DupTier, number> } }
 export interface Update {
   current: string; configured: boolean; last_failure: unknown
   state: {

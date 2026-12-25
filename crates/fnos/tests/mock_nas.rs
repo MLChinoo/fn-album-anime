@@ -213,7 +213,7 @@ async fn add_sends_numeric_ids() {
         *s.lock().unwrap() = v;
         Json(json!({"code": 0, "data": null}))
     }))).await;
-    api.add_to_album(&Album { album_id: 7, album_name: "初音".into(), photo_count: 0 }, &[1, 2]).await.unwrap();
+    api.add_to_album(&Album { album_id: 7, album_name: "初音".into(), photo_count: 0, poster_url: String::new() }, &[1, 2]).await.unwrap();
     assert_eq!(*seen.lock().unwrap(), json!({"ids": [1, 2], "album_id": 7, "album_name": "初音"}));
 }
 

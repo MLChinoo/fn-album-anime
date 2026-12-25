@@ -104,7 +104,7 @@ input[type='range']:focus-visible { outline: 2px solid var(--ef-trace); outline-
   .wide { padding-block: 1rem 1.5rem; }
   .action { flex-wrap: wrap; min-height: 0; padding-block: 0.55rem; }
   .action p { flex: 1 0 100%; }
-  .action .acts { flex: 1; }
+  .action .acts { flex: 1; flex-wrap: wrap; }
   .action .ef-btn { padding: 0.7rem calc(0.6rem + var(--ef-cut)) 0.7rem 0.8rem; }
   .action .ef-btn.go { flex: 1; min-width: 0; font-size: 1rem; }
   .ef-bar-title:has(small)::after { display: none; }

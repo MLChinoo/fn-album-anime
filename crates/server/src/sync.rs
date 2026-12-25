@@ -1,10 +1,10 @@
-//! 把飞牛的相册和图库同步到本地数据库。只读，不改动飞牛。
+//! 扫描：把飞牛的相册和图库同步到本地数据库，记下每张照片的时间、格式和所在相册。只读，不改动飞牛。
 
 use std::collections::HashSet;
 
 use anyhow::Result;
 use fnos::{Album, Photo, Photos};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db::{self, Db};
 
@@ -35,6 +35,15 @@ pub struct Changes {
 
 pub async fn store(db: &Db, snapshot: Snapshot) -> Result<Changes> {
     db.tx(move |c| apply(c, &snapshot)).await
+}
+
+/// 记下飞牛里的相册封面。地址里有照片的编号和 uuid，由此找到图库里的那一张
+pub fn put_cover(c: &Connection, a: &Album) -> Result<()> {
+    let id = a.poster_url.split('/').find_map(|part| part.parse::<i64>().ok());
+    let photo: Option<i64> = c.prepare_cached("SELECT id FROM photos WHERE id=? AND uuid<>'' AND instr(?, uuid)")?
+        .query_row(params![id, a.poster_url], |r| r.get(0)).optional()?;
+    c.prepare_cached("INSERT OR REPLACE INTO album_covers VALUES (?,?,?)")?.execute(params![a.album_id, a.poster_url, photo])?;
+    Ok(())
 }
 
 fn apply(c: &Connection, s: &Snapshot) -> Result<Changes> {
@@ -69,6 +78,10 @@ fn apply(c: &Connection, s: &Snapshot) -> Result<Changes> {
     let mut removed = 0;
     for id in existed.difference(&seen) {
         removed += remove.execute([id])?;
+    }
+
+    for a in &s.albums {
+        put_cover(c, a)?;
     }
 
     c.execute("DELETE FROM members", [])?;

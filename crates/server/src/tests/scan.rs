@@ -38,7 +38,8 @@ async fn every_photo_in_range_is_listed() {
         w.app.db.tx(move |c| { s.save(c)?; suggest::derive_all(c, &s) }).await.unwrap();
     };
     let list = async |w: &World, why: &'static str| {
-        let (l, n) = w.app.db.call(move |c| Ok((review::list(c, "unknown", why, 0, 60)?, review::summary(c)?))).await.unwrap();
+        let (l, n) = w.app.db.call(move |c| Ok((review::list(c, "unknown", why, &[], 60)?, review::summary(c)?))).await.unwrap();
+        let l = l["photos"].as_array().unwrap();
         assert_eq!(*if why.is_empty() { &n["unknown"] } else { &n["why"][why] }, l.len());
         l.iter().map(|p| p["id"].to_string()).collect::<Vec<_>>().join(" ")
     };
@@ -49,9 +50,9 @@ async fn every_photo_in_range_is_listed() {
     assert_eq!(list(&w, "").await, "6 5 4 3 1");
     assert_eq!(list(&w, "failed").await, "5 4");
     assert_eq!((list(&w, "real").await, list(&w, "small").await, list(&w, "other").await), ("1".into(), "3".into(), "6".into()));
-    let small = w.app.db.call(|c| review::list(c, "unknown", "small", 0, 60)).await.unwrap();
-    assert_eq!(small[0]["people"][0]["candidates"][0]["album_id"], 1, "太小的人物也给出候选");
-    assert_eq!(w.app.db.call(|c| suggest::count_unsorted(c, &Settings::load(c)?)).await.unwrap(), (6, 0), "没有缩略图的不算待识别");
+    let small = w.app.db.call(|c| review::list(c, "unknown", "small", &[], 60)).await.unwrap();
+    assert_eq!(small["photos"][0]["people"][0]["candidates"][0]["album_id"], 1, "太小的人物也给出候选");
+    assert_eq!(w.counts().await, "26 = 20 sorted + 6 review; 识别 6/6; 跳过 1", "没有缩略图的不算待识别");
     assert!(w.photo(4, &[2]).await.is_some(), "读不出来的也能手动处理");
 
     // 缩略图生成后自动识别
@@ -60,6 +61,7 @@ async fn every_photo_in_range_is_listed() {
     assert_eq!(w.tiers().await, "1=unknown 2=maybe 3=unknown 5=high 6=unknown");
     // 相机格式跟随设置，关掉、再打开都立即生效
     set(&w, false).await;
+    assert_eq!(w.counts().await, "27 = 20 sorted + 1 writing + 5 review + 1 new; 识别 6/7");
     w.scan().await;
     assert_eq!(w.tiers().await, "1=unknown 2=maybe 3=unknown 5=high 6=unknown 7=unknown");
     set(&w, true).await;
@@ -137,6 +139,12 @@ async fn pause_window_and_settings() {
     let set = async |app: &App, s: Settings| app.db.tx(move |c| s.save(c)).await.unwrap();
     set(&w.app, Settings { paused: true, ..Default::default() }).await;
     assert_eq!(w.scanner.step().await.unwrap(), Next::Idle);
+    // 暂停识别时照样扫描：能看到新照片，但不识别
+    w.nas.lock().unwrap().photos.insert(3, "1:0.05".into());
+    w.sync().await;
+    assert_eq!(w.counts().await, "23 = 20 sorted + 3 new; 识别 0/3");
+    assert!(w.analyzed.0.lock().unwrap().is_empty());
+    assert_eq!(w.app.status.lock().unwrap().phase, "paused");
     let clock = w.text("SELECT strftime('%H','now','localtime') AS x").await.parse::<u32>().unwrap();
     let window = Some((format!("{:02}:00", (clock + 2) % 24), format!("{:02}:00", (clock + 3) % 24)));
     set(&w.app, Settings { window, ..Default::default() }).await;
@@ -144,7 +152,7 @@ async fn pause_window_and_settings() {
     assert_eq!(w.app.status.lock().unwrap().phase, "waiting");
     w.app.force.store(true, Relaxed); // 手动开始时不受时段限制
     w.scan().await;
-    assert_eq!(w.tiers().await, "1=high 2=maybe");
+    assert_eq!(w.tiers().await, "1=high 2=maybe 3=high");
     assert!(!w.app.force.load(Relaxed));
 }
 
@@ -159,16 +167,15 @@ async fn date_range_limits_unsorted_photos_only() {
         let s = Settings { since: since.map(Into::into), until: until.map(Into::into), ..Default::default() };
         w.app.db.tx(move |c| { s.save(c)?; suggest::derive_all(c, &s) }).await.unwrap();
     };
-    let count = async |w: &World| w.app.db.call(|c| suggest::count_unsorted(c, &Settings::load(c)?)).await.unwrap();
     set(&w, Some("2025-01-01"), Some("2025-12-31")).await;
     w.sync().await;
     assert_eq!(w.tiers().await, "2=high 3=high", "含首尾两天，参考图不受限制");
-    assert_eq!(count(&w).await, (2, 0));
+    assert_eq!(w.counts().await, "2 = 2 review; 识别 2/2");
 
     // 放宽后只识别新增的部分
     let before = w.analyzed.0.lock().unwrap().len();
     set(&w, None, Some("2025-12-31")).await;
-    assert_eq!(count(&w).await, (4, 2));
+    assert_eq!(w.counts().await, "12 = 8 sorted + 2 review + 2 new; 识别 2/4", "范围内的参考图是用户自己归类的，也算在内");
     w.scan().await;
     assert_eq!(w.tiers().await, "1=high 2=high 3=high 4=high");
     assert_eq!(w.analyzed.0.lock().unwrap().len(), before + 2);

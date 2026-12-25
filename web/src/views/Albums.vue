@@ -18,10 +18,10 @@ const { run, busy } = useRun()
 let timer = 0
 async function load() {
   try {
-    // 刚连接时要等第一次同步，相册列表才完整
+    // 刚连接时要等第一次扫描，相册列表才完整
     const t = await api<Tasks>('GET', '/tasks')
     problem.value = t.error ?? ''
-    if (t.last_sync) {
+    if (t.last_scan) {
       await refreshAlbums()
       reset()
       ready.value = true

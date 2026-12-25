@@ -23,10 +23,10 @@ pub struct App {
     pub updater: Updater,
     pub limiter: Mutex<Limiter>,
     pub pending_login: Mutex<Option<PendingLogin>>,
-    /// 唤醒扫描任务，立即重新检查有没有事做
+    /// 唤醒后台任务，立即重新检查有没有事做
     pub wake: Notify,
     pub sync_now: AtomicBool,
-    /// 用户手动开始的扫描，不受运行时段限制，直到这一轮完成
+    /// 用户手动开始的，不受识别时段限制，直到这一轮完成
     pub force: AtomicBool,
     /// 参考库可能变了，需要重新载入
     pub refs_dirty: AtomicBool,
@@ -51,7 +51,7 @@ pub struct PendingLogin {
 
 #[derive(Clone, Default, Serialize)]
 pub struct Status {
-    /// disconnected / syncing / no_albums / paused / waiting / references / ranking / scanning / fingerprints / comparing / idle
+    /// disconnected / scanning / no_albums / paused / waiting / references / ranking / recognising / fingerprints / comparing / idle
     pub phase: &'static str,
     pub error: Option<String>,
     /// 最近识别一张照片平均要多少秒，0 表示还不知道
@@ -69,8 +69,9 @@ fn upgrade(c: &Connection) -> Result<bool> {
     c.execute("UPDATE photos SET verdict=NULL, verdict_batch=NULL WHERE verdict='unknown'", [])?;
     // 分档规则可能随版本变化
     suggest::derive_all(c, &Settings::load(c)?)?;
-    // 0.1.5 及以前，没有记录分辨率和大小：不等定时同步，立即补全
-    Ok(c.prepare("SELECT 1 FROM photos p WHERE gone=0 AND NOT EXISTS (SELECT 1 FROM photo_info i WHERE i.photo_id=p.id)")?.exists([])?)
+    // 0.1.5 及以前没有记录分辨率和大小，0.3.2 及以前没有记录相册封面：不等定时扫描，立即补全
+    Ok(c.prepare("SELECT 1 FROM photos p WHERE gone=0 AND NOT EXISTS (SELECT 1 FROM photo_info i WHERE i.photo_id=p.id)
+        UNION ALL SELECT 1 FROM albums a WHERE gone=0 AND NOT EXISTS (SELECT 1 FROM album_covers k WHERE k.album_id=a.id)")?.exists([])?)
 }
 
 impl App {
@@ -103,7 +104,7 @@ impl App {
         })
     }
 
-    /// 尽快同步图库
+    /// 尽快扫描图库
     pub fn sync_soon(&self) {
         self.sync_now.store(true, Relaxed);
         self.wake.notify_one();

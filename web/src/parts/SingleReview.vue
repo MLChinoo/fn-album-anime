@@ -15,12 +15,12 @@ import Roster from './Roster.vue'
 
 const props = defineProps<{ tier: 'maybe' | 'unknown' | 'ignored'; why: Why | '' }>()
 const ignored = props.tier === 'ignored'
-const { items, more, loading, picked, index, photo, go, fetchMore, remove } = usePhotos(props.tier, props.why)
-const { run, busy } = useRun()
-// 未识别的照片多，先在图片墙上成批挑出不用管的
-const wall = ref(props.tier !== 'maybe')
+const { items, left, added, loading, picked, index, photo, wall, go, check, fetchMore, remove } = usePhotos(props.tier, props.why)
+const { run: once, busy } = useRun()
+/** 被拒绝多半是照片已在别处处理过，核对一次，把它去掉 */
+const run = (f: () => Promise<unknown>) => once(() => f().catch((e) => { check(0, true).catch(() => {}); throw e }))
 function openAt(i: number) { index.value = i; wall.value = false; scrollTo({ top: 0 }) }
-const total = computed(() => Math.max(items.value.length, (props.why ? store.summary?.why[props.why] : store.summary?.[props.tier]) ?? 0))
+const total = computed(() => items.value.length + left.value)
 
 const { run: load } = useRun()
 const loadAlbums = () => load(refreshAlbums)
@@ -148,7 +148,7 @@ useKeys((e) => {
     <p>{{ ignored ? '审核时点了“忽略”的照片会放在这里' : phaseText(store.tasks) }}。</p>
   </Blank>
 
-  <PhotoWall v-else-if="wall" v-model:picked="picked" :photos="items" :more="more" :loading="loading" @open="openAt" @more="fetchMore">
+  <PhotoWall v-else-if="wall" v-model:picked="picked" :photos="items" :left="left" :added="added" :loading="loading" @open="openAt" @more="fetchMore">
     <button v-if="ignored" type="button" class="ef-btn go" :disabled="!picked.size" :aria-busy="busy || undefined" @click="putBack([...picked])">放回审核</button>
     <template v-else>
       <button type="button" class="ef-btn" :disabled="!picked.size || busy" @click="name([...picked])">新建角色…</button>

@@ -30,12 +30,17 @@ async fn tasks(State(app): Shared) -> Reply {
     let mut out = app.db.call(|c| {
         let s = Settings::load(c)?;
         let one = |sql: String| c.query_row(&sql, [], |r| r.get::<_, i64>(0));
-        let (unsorted, pending) = suggest::count_unsorted(c, &s)?;
+        let last_scan = db::get::<i64>(c, "last_sync")?;
+        let photos = suggest::progress(c, &s)?;
         Ok(json!({
             "paused": s.paused,
-            "last_sync": db::get::<i64>(c, "last_sync")?,
-            "unsorted": unsorted,
-            "pending": pending,
+            "last_scan": last_scan,
+            // 到时间后最多过一分钟才开始
+            "next_scan": last_scan.map(|t| s.next_scan(t).max(db::now())),
+            "photos": photos,
+            // 更新时还开着的 0.3.2 网页要用，它会在 15 秒内自己换成新网页。下个版本可以删掉
+            "unsorted": photos.recognised + photos.pending,
+            "pending": photos.pending,
             "since": s.since,
             "until": s.until,
             "references_pending": suggest::reference_work(c, &s)?.len(),
@@ -47,14 +52,20 @@ async fn tasks(State(app): Shared) -> Reply {
             "duplicates": if s.find_duplicates { duplicates::progress(c, &s)? } else { Value::Null },
         }))
     }).await?;
+    if app.nas.photos().is_none() {
+        out["next_scan"] = Value::Null;
+    }
     out["phase"] = status.phase.into();
     out["error"] = status.error.into();
     out["seconds_per_photo"] = status.seconds_per_photo.into();
     Ok(Json(out))
 }
 
+/// 扫描图库，接着识别新照片。识别暂停时只扫描
 async fn scan_now(State(app): Shared) -> Reply {
-    app.force.store(true, Relaxed);
+    if !app.db.call(|c| Ok(Settings::load(c)?.paused)).await? {
+        app.force.store(true, Relaxed);
+    }
     app.sync_soon();
     ok()
 }

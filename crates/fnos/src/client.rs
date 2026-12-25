@@ -24,6 +24,9 @@ pub struct Album {
     pub album_name: String,
     #[serde(default)]
     pub photo_count: i64,
+    /// 封面图片的地址，和照片的小缩略图一样是 /p/api/v1/stream/p/t/{编号}/s/{uuid}。没有封面时为空
+    #[serde(default, deserialize_with = "text")]
+    pub poster_url: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -55,6 +58,11 @@ pub struct Photo {
     pub is_live: i64,
     #[serde(default)]
     additional: Additional,
+}
+
+/// 只用于显示的文字：格式不符时当作没有，不影响同步
+fn text<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    Ok(Value::deserialize(d)?.as_str().unwrap_or_default().to_owned())
 }
 
 /// 只用于显示和排序的数字：格式不符时当作没有，不影响同步

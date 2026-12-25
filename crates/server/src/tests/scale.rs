@@ -37,9 +37,16 @@ async fn repeated_queries_stay_cheap_in_a_full_size_library() {
 
     let (url, cookie) = sign_in(&w.app).await;
     let mut slow = vec![];
-    for path in ["/state", "/tasks", "/albums", "/review", "/review/photos?tier=unknown", "/duplicates", "/duplicates/groups?tier=same", "/settings", "/events", "/writes", "/update"] {
+    let get = ["/state", "/tasks", "/albums", "/review", "/duplicates", "/settings", "/events", "/writes", "/update"].map(|path| (path, None));
+    let post = [("/review/photos", r#"{"tier":"unknown","limit":60}"#), ("/duplicates/groups", r#"{"tier":"same","limit":20}"#)].map(|(path, body)| (path, Some(body)));
+    for (path, body) in get.into_iter().chain(post) {
         steps.store(0, Relaxed);
-        assert_eq!(client().get(format!("{url}/api{path}")).header("cookie", &cookie).send().await.unwrap().status().as_u16(), 200, "{path}");
+        let (http, url) = (client(), format!("{url}/api{path}"));
+        let request = match body {
+            Some(body) => http.post(url).header("content-type", "application/json").body(body),
+            None => http.get(url),
+        };
+        assert_eq!(request.header("cookie", &cookie).send().await.unwrap().status().as_u16(), 200, "{path}");
         slow.push((path, steps.load(Relaxed)));
     }
     steps.store(0, Relaxed);
@@ -72,9 +79,9 @@ async fn full_size_library() {
     time!("重新推导", app.db.tx(|c| suggest::derive_all(c, &Settings::load(c)?)).await.unwrap());
     time!("取下一张参考图", app.db.call(|c| suggest::reference_work(c, &Settings::load(c)?)).await.unwrap());
     time!("取下一张待识别", app.db.call(|c| suggest::next_unsorted(c, &Settings::load(c)?)).await.unwrap());
-    time!("统计未归类", app.db.call(|c| suggest::count_unsorted(c, &Settings::load(c)?)).await.unwrap());
+    time!("统计进度", app.db.call(|c| suggest::progress(c, &Settings::load(c)?)).await.unwrap());
     let summary = time!("审核概况", app.db.call(|c| review::summary(c)).await.unwrap());
-    time!("逐张列表", app.db.call(|c| review::list(c, "maybe", "", 0, 60)).await.unwrap());
+    time!("逐张列表", app.db.call(|c| review::list(c, "maybe", "", &[], 60)).await.unwrap());
     println!("高把握 {}，待确认 {}，未知 {}", summary["high"], summary["maybe"], summary["unknown"]);
     println!("{}", fs::read_to_string("/proc/self/status").unwrap().lines().filter(|l| l.starts_with("VmHWM")).collect::<String>());
 }

@@ -24,6 +24,8 @@ pub struct FakeNas {
     pub albums: BTreeMap<i64, BTreeSet<i64>>,
     /// 相册名，默认“角色N”
     pub names: HashMap<i64, String>,
+    /// 相册封面的地址，默认没有封面
+    pub covers: HashMap<i64, &'static str>,
     /// 拒绝新建相册的原因
     pub refuse: Option<&'static str>,
     /// 照片 id → 图片内容（交给假识别程序解读）
@@ -83,7 +85,7 @@ pub async fn fake_nas() -> (Fake, Endpoint) {
     let app = Router::new()
         .route("/p/api/v1/album/list", get(async |State(n): State<Fake>| {
             let n = n.lock().unwrap();
-            good(json!({"list": n.albums.iter().map(|(id, p)| json!({"albumId": id, "albumName": album_name(&n, *id), "photoCount": p.len()})).collect::<Vec<_>>()}))
+            good(json!({"list": n.albums.iter().map(|(id, p)| json!({"albumId": id, "albumName": album_name(&n, *id), "photoCount": p.len(), "posterUrl": n.covers.get(id).unwrap_or(&"")})).collect::<Vec<_>>()}))
         }))
         .route("/p/api/v1/album/photos", get(async |State(n): State<Fake>, q: Q| {
             let n = n.lock().unwrap();
