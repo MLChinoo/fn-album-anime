@@ -73,7 +73,7 @@ impl<'de> Deserialize<'de> for Version {
 pub struct Manifest {
     pub version: Version,
     pub launcher_api: u32,
-    /// 数据库结构版本，手动退回时用来判断是否兼容
+    /// 数据库结构版本。现在没有程序用它，但已经装好的启动器缺了这一项就无法解析，不能去掉
     pub schema: u32,
     /// 包内文件名 → SHA-256
     pub files: BTreeMap<String, String>,

@@ -24,7 +24,6 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/update/check", post(check))
         .route("/update/install", post(install))
         .route("/update/upload", post(upload).layer(DefaultBodyLimit::disable()))
-        .route("/update/rollback", post(rollback))
 }
 
 async fn settings(State(app): Shared) -> Reply {
@@ -70,10 +69,5 @@ async fn install(State(app): Shared, Json(f): Json<Install>) -> Reply {
 
 async fn upload(State(app): Shared, body: Body) -> Reply {
     update::guarded(&app, update::install_offline(&app, body.into_data_stream())).await.map_err(|e| bad(format!("{e:#}")))?;
-    ok()
-}
-
-async fn rollback(State(app): Shared) -> Reply {
-    update::rollback(&app).await.map_err(|e| bad(format!("{e:#}")))?;
     ok()
 }

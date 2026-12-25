@@ -100,13 +100,10 @@ impl World {
     fn db(&self) -> String {
         fs::read_to_string(self.data("app.db")).unwrap()
     }
-    fn request(&self, version: &str) {
-        fs::write(self.data("pending.json"), json!({"version": version}).to_string()).unwrap();
-        self.get("/update");
-    }
     fn install(&self, version: &str, mode: &str, signer: u8) {
         pack(&self.data(&format!("versions/{version}")), version, mode, &key(signer));
-        self.request(version);
+        fs::write(self.data("pending.json"), json!({"version": version}).to_string()).unwrap();
+        self.get("/update");
     }
 }
 
@@ -135,8 +132,10 @@ fn upgrades_and_survives_restart() {
     w.install("1.3.0", "ok", 1);
     w.wait("1.3.0");
     w.until("清理旧版本", |w| !w.data("versions/1.1.0").exists() && w.data("versions/1.2.0").exists());
-    // 手动退回：重新请求仍保留的旧版本
-    w.request("1.2.0");
+    // 新版的文件损坏时，改用保留着的上一个版本
+    w.signal("-TERM");
+    fs::write(w.data("versions/1.3.0/server"), "damaged").unwrap();
+    w.start();
     w.wait("1.2.0");
 }
 
@@ -190,22 +189,11 @@ fn damaged_version_falls_back_and_newer_image_wins() {
     pack(&w.dir.path().join("seed"), "1.5.0", "ok", &key(9));
     w.start();
     w.wait("1.5.0");
-    w.until("改用镜像版本", |w| w.state()["current"].is_null());
-}
-
-#[test]
-fn image_version_stays_after_restart_and_can_be_returned_to() {
-    let mut w = World::new();
-    w.install("1.1.0", "ok", 1);
-    w.until("提交", |w| w.state()["current"] == "1.1.0");
-    // 手动退回镜像自带版本
-    w.request("1.0.0");
-    w.wait("1.0.0");
-    w.until("提交", |w| w.state()["current"].is_null() && w.state()["previous"] == "1.1.0");
-    // 重启后不能又跑回 previous
+    w.until("改用镜像版本，并清理下载过的旧版本", |w| w.state()["current"].is_null() && !w.data("versions/1.1.0").exists());
+    // 重启后仍然用镜像自带的
     w.signal("-TERM");
     w.start();
-    w.wait("1.0.0");
+    w.wait("1.5.0");
 }
 
 #[test]

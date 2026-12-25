@@ -126,7 +126,6 @@ impl Launcher {
 
     /// 当前应运行的版本；文件损坏时依次退到上一个版本、镜像自带版本。
     fn usable(&self) -> Source {
-        // current 为空表示正在用镜像自带版本，此时 previous 只供手动退回
         let Some(current) = self.state.current else { return Source::Seed };
         for v in [Some(current), self.state.previous].into_iter().flatten() {
             match self.check(v) {
@@ -149,8 +148,6 @@ impl Launcher {
         if let Ok(raw) = fs::read(&pending) {
             let _ = fs::remove_file(&pending); // 先删，避免坏请求导致反复尝试
             match serde_json::from_slice::<state::Pending>(&raw) {
-                // 退回到镜像自带版本时，数据目录里没有它
-                Ok(p) if p.version == self.seed && !self.paths.version(p.version).exists() => return Some(Source::Seed),
                 Ok(p) => return Some(Source::Data(p.version)),
                 Err(e) => log(&format!("忽略无效的更新请求：{e}")),
             }
@@ -219,7 +216,7 @@ impl Launcher {
         match target {
             Source::Data(v) if old != Some(v) => (self.state.current, self.state.previous) = (Some(v), old),
             Source::Data(_) => {}
-            Source::Seed => (self.state.current, self.state.previous) = (None, old),
+            Source::Seed => (self.state.current, self.state.previous) = (None, None),
         }
         self.save()?;
         log(&format!("已切换到 {}", self.version(target)));

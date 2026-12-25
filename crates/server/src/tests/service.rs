@@ -112,6 +112,13 @@ async fn offline_update_checks_signature_version_and_contents() {
     assert_eq!(*w.app.exit.borrow(), Some(bundle::EXIT_UPDATE));
 }
 
+async fn failed_update_is_reported() {
+    let w = World::new(&[]).await;
+    assert!(update::report(&w.app)["last_failure"].is_null());
+    fs::write(w.dir.path().join("launcher.json"), r#"{"failure":{"version":"1.1.0","reason":"启动后退出"}}"#).unwrap();
+    assert_eq!(update::report(&w.app)["last_failure"]["version"], "1.1.0");
+}
+
 async fn online_update_downloads_and_verifies_models() {
     let model = b"new model".to_vec();
     let hash = hex(&<sha2::Sha256 as sha2::Digest>::digest(&model));

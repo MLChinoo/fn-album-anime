@@ -68,6 +68,7 @@ pub struct Failure {
 pub struct State {
     /// None 表示使用镜像自带版本
     pub current: Option<Version>,
+    /// 上一个版本，current 的文件损坏时改用它
     pub previous: Option<Version>,
     pub seed_seen: Option<Version>,
     pub trial: Option<Trial>,

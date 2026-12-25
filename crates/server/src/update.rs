@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use bundle::{EXIT_UPDATE, MANIFEST, Manifest, RUNTIME, SERVER, SIGNATURE, VerifyingKey, Version, sha256_file, write_atomic};
 use futures_util::{Stream, StreamExt};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::db::{self, Db, SCHEMA};
+use crate::db::{self, Db};
 use crate::settings::Settings;
 
 const MAX_BUNDLE: u64 = 1 << 30;
@@ -272,31 +272,11 @@ async fn switch(app: &App, version: Version) -> Result<()> {
     Ok(())
 }
 
-fn launcher_state(app: &App) -> Value {
-    fs::read(app.data.join("launcher.json")).ok().and_then(|r| serde_json::from_slice(&r).ok()).unwrap_or_default()
-}
-
-/// 可以手动退回的版本。旧程序必须认识现在的数据库结构。
-pub fn rollback_target(app: &App) -> Option<Version> {
-    let state = launcher_state(app);
-    let seed = std::env::var_os("SEED_DIR").and_then(|d| Manifest::read_trusted(Path::new(&d)).ok());
-    let kept = state["previous"].as_str().and_then(|v| Manifest::verify_dir(&app.data.join("versions").join(v), &app.updater.keys).ok());
-    // 没有上一个版本，说明之前用的是镜像自带的
-    kept.or(seed).filter(|m| m.schema == SCHEMA && m.version < app.updater.current).map(|m| m.version)
-}
-
-pub async fn rollback(app: &App) -> Result<()> {
-    match tokio::task::block_in_place(|| rollback_target(app)) {
-        Some(v) => switch(app, v).await,
-        None => bail!("没有可以退回的版本"),
-    }
-}
-
 pub fn report(app: &App) -> Value {
+    let launcher: Value = fs::read(app.data.join("launcher.json")).ok().and_then(|r| serde_json::from_slice(&r).ok()).unwrap_or_default();
     json!({
         "current": app.updater.current, "configured": app.updater.base.is_some(),
         "state": app.updater.state.lock().unwrap().clone(),
-        "rollback": tokio::task::block_in_place(|| rollback_target(app)),
-        "last_failure": launcher_state(app)["failure"],
+        "last_failure": launcher["failure"],
     })
 }

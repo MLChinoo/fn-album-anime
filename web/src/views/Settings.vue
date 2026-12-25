@@ -77,8 +77,6 @@ const upload = (e: Event) => {
   input.value = ''
   if (file) void run(() => api('POST', '/update/upload', file), '更新包已通过校验，正在重启')
 }
-const goingBack = ref(false)
-const rollback = () => run(async () => { try { await api('POST', '/update/rollback', {}) } finally { goingBack.value = false } }, '正在退回旧版本')
 const downloaded = computed(() => {
   const [got, all] = update.value?.state.progress ?? [0, 0]
   return { percent: all ? Math.floor((got / all) * 100) : 0, text: `${(got / 1048576).toFixed(1)} MB${all ? ` / ${(all / 1048576).toFixed(1)} MB` : ''}` }
@@ -194,7 +192,6 @@ onUnmounted(() => removeEventListener('scroll', scrolled))
         <div class="ef-actions">
           <button v-if="update.configured" type="button" class="ef-btn" :disabled="update.state.installing" :aria-busy="busy || undefined" @click="check">检查更新</button>
           <label class="ef-btn file"><input type="file" accept=".gz,.tgz" :disabled="busy" @change="upload" />上传更新包</label>
-          <button v-if="update.rollback" type="button" class="ef-btn" @click="goingBack = true">退回 {{ update.rollback }}…</button>
         </div>
       </section>
 
@@ -214,7 +211,6 @@ onUnmounted(() => removeEventListener('scroll', scrolled))
       <button type="submit" form="settings-form" class="ef-btn go" :aria-busy="busy || undefined">保存设置</button>
     </ActionBar>
     <Closing><Confirm v-if="disconnecting" title="断开飞牛连接？" action="断开" :busy="busy" @close="disconnecting = false" @confirm="disconnect"><p>断开后停止识别和写入，已有的识别结果会保留。</p></Confirm></Closing>
-    <Closing><Confirm v-if="goingBack" :title="`退回 ${update?.rollback}？`" action="退回" :busy="busy" @close="goingBack = false" @confirm="rollback"><p>会重启并改用旧版本，审核记录会保留。</p></Confirm></Closing>
   </div>
 </template>
 

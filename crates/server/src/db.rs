@@ -76,7 +76,7 @@ CREATE TABLE writes (
 CREATE INDEX writes_state ON writes (state);
 ";
 
-/// 后来加的、旧版程序会直接忽略的表。不提高 SCHEMA，这样仍能退回旧版。
+/// 后来加的、旧版程序会直接忽略的表。不提高 SCHEMA，这样新版文件损坏、启动器退到上一个版本时仍能打开。
 const EXTRA: &str = "
 -- 用户从高把握移到待确认的照片，以及当时所在的角色
 CREATE TABLE IF NOT EXISTS held (

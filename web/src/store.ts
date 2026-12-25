@@ -11,7 +11,7 @@ export const store = reactive({
 export async function refreshState() {
   try {
     const s = await api<State>('GET', '/state')
-    // 更新或退回版本后，载入新版网页
+    // 版本变了，载入对应的网页
     if (store.state && store.state.version !== s.version) location.reload()
     store.state = s
     store.offline = false

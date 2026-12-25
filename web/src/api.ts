@@ -52,7 +52,7 @@ export interface Settings {
 }
 export interface Preview { unsorted: number; pending: number; seconds_per_photo: number; duplicates: DupProgress & { groups: Record<DupTier, number> } }
 export interface Update {
-  current: string; configured: boolean; rollback: string | null; last_failure: unknown
+  current: string; configured: boolean; last_failure: unknown
   state: {
     available: { version: string; notes: string; needs_image: boolean } | null
     checked_at: number | null; check_error: string | null
