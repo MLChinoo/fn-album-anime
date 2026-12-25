@@ -77,6 +77,22 @@ async fn api_requires_login_and_same_origin() {
     }
 }
 
+async fn album_cover_shows_one_person_and_where_they_are() {
+    let mut w = World::new(&[]).await;
+    // 最新的两张不适合：一张有两个人，一张是实拍
+    w.nas.lock().unwrap().photos.extend([(107, "1:0 2:0".into()), (106, "real 1:0".into()), (105, "1:0:0.4".into())]);
+    w.scan().await;
+    let (url, cookie) = sign_in(&w.app).await;
+    let r = client().get(format!("{url}/api/albums")).header("cookie", &cookie).send().await.unwrap().bytes().await.unwrap();
+    let albums: Vec<Value> = serde_json::from_slice(&r).unwrap();
+    let find = |id: i64| albums.iter().find(|a| a["id"] == id).unwrap();
+    let a = find(1);
+    assert_eq!((&a["cover"], &a["person"]["bbox"]), (&json!(105), &json!({"x0": 0, "y0": 0, "x1": 10, "y1": 10})));
+    assert!((a["person"]["area"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+    // 没有识别过的相册，用最新的一张
+    assert_eq!((&find(9)["cover"], &find(9)["person"]), (&json!(900), &Value::Null));
+}
+
 async fn offline_update_checks_signature_version_and_contents() {
     let w = World::new(&[]).await;
     let try_ = async |bytes: Vec<u8>| update::guarded(&w.app, update::install_offline(&w.app,

@@ -1,7 +1,7 @@
 //! 审核：用户的决定与撤销。
 
 use super::*;
-use crate::{api, review, suggest};
+use crate::{review, suggest};
 
 test! {
 
@@ -87,11 +87,9 @@ async fn recycling_needs_a_listed_photo_and_can_be_undone() {
     let mut w = World::new(&[(1, "1:0.05"), (2, "1:0.15"), (3, "2:0.4"), (4, "1:0.05 2:0.06")]).await;
     w.scan().await;
     w.app.db.tx(|c| review::ignore(c, &[3])).await.unwrap();
-    let url = listen(api::router(w.app.clone())).await;
+    let (url, cookie) = sign_in(&w.app).await;
     let http = client();
     assert_eq!(http.post(format!("{url}/api/review/photos/2/recycle")).send().await.unwrap().status().as_u16(), 401, "未登录不能删除");
-    let r = http.post(format!("{url}/api/setup")).header("content-type", "application/json").body(r#"{"password":"long enough"}"#).send().await.unwrap();
-    let cookie = r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
     let post = async |path: &str| http.post(format!("{url}/api{path}")).header("cookie", &cookie).send().await.unwrap().status().as_u16();
     let bin = |w: &World| w.nas.lock().unwrap().bin.keys().copied().collect::<Vec<_>>();
 

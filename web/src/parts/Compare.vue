@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { NButton, NCheckbox } from 'naive-ui'
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { image, type DupGroup, type DupPhoto } from '../api'
-import { useKeys } from '../store'
+import { phone, useKeys } from '../store'
 import DuplicateActions from './DuplicateActions.vue'
 import Likeness from './Likeness.vue'
+import Modal from './Modal.vue'
 import PhotoFacts from './PhotoFacts.vue'
 
 /** 全屏并排对比一组照片，缩放和拖动同步 */
@@ -13,13 +13,12 @@ const props = defineProps<{
   position: string; first: boolean; last: boolean
   /** 上面还有确认框，不响应按键 */
   locked: boolean
+  after: () => void
 }>()
 const emit = defineEmits<{ close: []; move: [step: number]; toggle: [id: number]; remove: []; keep: [] }>()
 
 // ---- 同时显示哪几张：放不下时固定建议保留的那张，其余的切换 ----
-const narrow = matchMedia('(max-width: 720px)')
-const room = ref(narrow.matches ? 2 : 3)
-const resize = () => { room.value = narrow.matches ? 2 : 3 }
+const room = computed(() => (phone.value ? 2 : 3))
 const from = ref(1)
 const rest = computed(() => room.value - 1)
 const lastFrom = computed(() => Math.max(1, props.group.photos.length - rest.value))
@@ -122,12 +121,10 @@ watch(shown, (list) => {
   }
 })
 
-// ---- 按键与焦点 ----
-const root = ref<HTMLElement>()
+// ---- 按键 ----
 useKeys((e) => {
   if (props.locked) return
-  if (e.key === 'Escape') emit('close')
-  else if (e.key === 'ArrowLeft' && !props.first) emit('move', -1)
+  if (e.key === 'ArrowLeft' && !props.first) emit('move', -1)
   else if (e.key === 'ArrowRight' && !props.last) emit('move', 1)
   else if (e.key === '+' || e.key === '=') all(1.5)
   else if (e.key === '-') all(1 / 1.5)
@@ -136,98 +133,102 @@ useKeys((e) => {
   else return
   e.preventDefault()
 })
-const page = document.getElementById('app')
-onMounted(() => {
-  narrow.addEventListener('change', resize)
-  document.documentElement.style.overflow = 'hidden'
-  if (page) page.inert = true
-  root.value?.focus()
-})
-onUnmounted(() => {
-  clearTimeout(timer)
-  narrow.removeEventListener('change', resize)
-  document.documentElement.style.overflow = ''
-  if (page) page.inert = false
-})
+onUnmounted(() => clearTimeout(timer))
 </script>
 
 <template>
-  <Teleport to="body">
-    <section ref="root" class="compare" role="dialog" aria-modal="true" aria-label="并排对比" tabindex="-1">
-      <header>
-        <div class="row tools">
-          <NButton size="small" aria-label="缩小" :disabled="!zoomed" @click="all(1 / 1.5)">－</NButton>
-          <NButton size="small" aria-label="放大" @click="all(1.5)">＋</NButton>
-          <NButton size="small" :disabled="!views.size" @click="reset">复位</NButton>
-          <NCheckbox v-model:checked="together" class="sync">同步缩放</NCheckbox>
+  <Modal class="ef-dialog full compare" label="并排对比" autofocus tabindex="-1" :after="after" @close="emit('close')" v-slot="{ cancel }">
+    <header class="night">
+      <button type="button" class="ef-btn small" aria-label="缩小" :disabled="!zoomed" @click="all(1 / 1.5)">－</button>
+      <button type="button" class="ef-btn small" aria-label="放大" @click="all(1.5)">＋</button>
+      <button type="button" class="ef-btn small" :disabled="!views.size" @click="reset">复位</button>
+      <label class="sync desk"><input v-model="together" type="checkbox" class="ef-switch" role="switch" />同步缩放</label>
+      <div data-notices class="notices" />
+      <button type="button" class="ef-btn small" aria-label="上一组" :disabled="first" @click="emit('move', -1)">{{ phone ? '←' : '上一组' }}</button>
+      <span class="num">{{ position }}</span>
+      <button type="button" class="ef-btn small" aria-label="下一组" :disabled="last" @click="emit('move', 1)">{{ phone ? '→' : '下一组' }}</button>
+      <button type="button" class="ef-btn small" @click="cancel">关闭</button>
+    </header>
+    <div v-if="group.photos.length > room" class="turn">
+      <button type="button" class="ef-btn small" :disabled="from <= 1" @click="turn(-1)">← 前一张</button>
+      <span class="num">第 1 张对比第 {{ from + 1 }}{{ shown.length > 2 ? `–${from + shown.length - 1}` : '' }} 张，共 {{ group.photos.length }} 张</span>
+      <button type="button" class="ef-btn small" :disabled="from >= lastFrom" @click="turn(1)">后一张 →</button>
+    </div>
+    <div ref="area" class="panes" :style="{ '--n': shown.length }">
+      <article v-for="(p, i) in shown" :key="p.id" :class="{ out: removed.has(p.id) }">
+        <div class="view" :class="{ zoomed: view(p.id).scale > 1 }" @wheel.prevent="wheel($event, p.id)" @dblclick="double($event, p.id)"
+          @pointerdown="down" @pointermove="drag($event, p.id)" @pointerup="up" @pointercancel="up">
+          <img :src="image(p.id, source.get(p.id) === 'ready' ? 'o' : 'm')" :alt="p.name" draggable="false"
+            :style="{ transform: `translate(${view(p.id).x}px, ${view(p.id).y}px) scale(${view(p.id).scale})` }" />
+          <span v-if="removed.has(p.id)" class="mark ef-in-wipe">移到回收站</span>
+          <span v-if="note(p.id)" class="note">{{ note(p.id) }}</span>
         </div>
-        <span class="grow" />
-        <NButton size="small" :disabled="first" @click="emit('move', -1)">上一组</NButton>
-        <span class="small muted num">{{ position }}</span>
-        <NButton size="small" :disabled="last" @click="emit('move', 1)">下一组</NButton>
-        <NButton size="small" aria-label="关闭" @click="emit('close')">×</NButton>
-      </header>
-      <div v-if="group.photos.length > room" class="turn small">
-        <NButton size="tiny" :disabled="from <= 1" @click="turn(-1)">‹ 前一张</NButton>
-        <span class="num">第 1 张对比第 {{ from + 1 }}{{ shown.length > 2 ? `–${from + shown.length - 1}` : '' }} 张，共 {{ group.photos.length }} 张</span>
-        <NButton size="tiny" :disabled="from >= lastFrom" @click="turn(1)">后一张 ›</NButton>
-      </div>
-      <div ref="area" class="panes" :style="{ '--n': shown.length }">
-        <article v-for="(p, i) in shown" :key="p.id" :class="{ out: removed.has(p.id) }">
-          <div class="view" :class="{ zoomed: view(p.id).scale > 1 }" @wheel.prevent="wheel($event, p.id)" @dblclick="double($event, p.id)"
-            @pointerdown="down" @pointermove="drag($event, p.id)" @pointerup="up" @pointercancel="up">
-            <img :src="image(p.id, source.get(p.id) === 'ready' ? 'o' : 'm')" :alt="p.name" draggable="false"
-              :style="{ transform: `translate(${view(p.id).x}px, ${view(p.id).y}px) scale(${view(p.id).scale})` }" />
-            <span v-if="removed.has(p.id)" class="mark small">将移到回收站</span>
-            <span v-if="note(p.id)" class="note small">{{ note(p.id) }}</span>
+        <div class="info">
+          <div class="head">
+            <Likeness :photo="p" />
+            <button type="button" class="ef-btn small" :class="{ danger: !removed.has(p.id) }" @click="emit('toggle', p.id)">{{ removed.has(p.id) ? '改为保留' : '移到回收站' }}</button>
+            <kbd class="keys">{{ i + 1 }}</kbd>
           </div>
-          <div class="info">
-            <div class="row head">
-              <Likeness class="grow" :photo="p" />
-              <NButton size="small" :type="removed.has(p.id) ? 'default' : 'error'" :ghost="!removed.has(p.id)" @click="emit('toggle', p.id)">
-                {{ removed.has(p.id) ? '改为保留' : '移到回收站' }}
-              </NButton>
-              <kbd class="keys">{{ i + 1 }}</kbd>
-            </div>
-            <PhotoFacts :photo="p" :group="group" />
-          </div>
-        </article>
-      </div>
-      <DuplicateActions class="end" :group="group" :removed="removed" :inherit="inherit" :busy="busy || !settled" @remove="emit('remove')" @keep="emit('keep')" />
-    </section>
-  </Teleport>
+          <PhotoFacts :photo="p" :group="group" />
+        </div>
+      </article>
+    </div>
+    <div class="action night"><DuplicateActions :group="group" :removed="removed" :inherit="inherit" :busy="busy || !settled" @remove="emit('remove')" @keep="emit('keep')" /></div>
+  </Modal>
 </template>
 
 <style scoped>
-.compare { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; background: var(--bg); outline: 0; }
-header { display: flex; align-items: center; gap: 10px; height: var(--bar); padding: 0 14px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; }
-.tools { flex-wrap: nowrap; gap: 6px; }
-.sync { margin-left: 6px; white-space: nowrap; }
-.turn { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 6px 14px 0; }
+.compare { display: flex; flex-direction: column; width: 100%; height: 100dvh; max-height: none; background: var(--ef-paper); outline: 0; }
+.compare > :deep(*) { animation-duration: 200ms; }
+/* 打开的动画播完就撤掉裁切，否则标题栏下面的提示和撤销会被裁掉 */
+.compare:not(.is-closing) > :deep(*) { animation-fill-mode: backwards; }
+header { position: relative; z-index: 2; flex: none; display: flex; align-items: center; gap: 0.5rem; min-height: 3.4rem; padding: 0.4rem var(--ef-pad); }
+header .ef-btn { min-width: 2.6rem; }
+.sync { display: flex; align-items: center; min-height: 2.5rem; gap: 0.6rem; margin-left: 0.7rem; font-size: 0.85rem; white-space: nowrap; }
+header .num { min-width: 4.5rem; text-align: center; font-size: 0.9rem; }
+/* 提示放在标题栏中间，免得挡住下面的按钮 */
+.notices { position: relative; flex: 1; align-self: stretch; min-width: 0; }
+.notices > :deep(.toasts) { position: absolute; top: -0.4rem; left: 50%; max-width: min(26rem, calc(100vw - 2 * var(--ef-pad))); transform: translateX(-50%); }
+.turn { flex: none; display: flex; align-items: center; justify-content: center; gap: 0.75rem; padding: 0.6rem var(--ef-pad) 0; font-size: 0.85rem; }
 /* 图片区各占一行，信息行高度取最高的，这样几张图片区始终一样大，同步缩放才对得上 */
-.panes { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) auto / repeat(var(--n), minmax(0, 1fr)); gap: 0 10px; padding: 10px 14px; }
-article { min-width: 0; min-height: 0; display: grid; grid-row: span 2; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; border: 2px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel); }
-article.out { border-color: var(--bad); }
-.view { position: relative; overflow: hidden; background: var(--hole); touch-action: none; cursor: zoom-in; user-select: none; }
+.panes { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) auto / repeat(var(--n), minmax(0, 1fr)); gap: 0 0.9rem; padding: 0.8rem var(--ef-pad); }
+article { display: grid; grid-row: span 2; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; min-width: 0; min-height: 0; overflow: hidden; border: 2px solid var(--ef-rule); background: var(--ef-panel); }
+article.out { border-color: var(--kill); }
+.view { position: relative; overflow: hidden; background: var(--ef-chip); touch-action: none; cursor: zoom-in; user-select: none; }
 .view.zoomed { cursor: grab; }
 .view.zoomed:active { cursor: grabbing; }
 img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.mark, .note { position: absolute; padding: 2px 9px; border-radius: 6px; color: #fff; background: rgb(14 16 19 / .72); pointer-events: none; }
-.mark { top: 8px; left: 8px; background: #b52f37; font-weight: 600; }
-.note { bottom: 8px; left: 8px; }
-.info { padding: 8px 12px 10px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 4px; max-height: 40dvh; overflow-y: auto; }
-.head { flex-wrap: nowrap; }
-.end { flex: none; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--panel); }
-@media (max-width: 720px) {
-  header { padding: 0 8px; gap: 6px; }
-  .sync { display: none; }
-  .panes { grid-template: repeat(var(--n), minmax(0, 1fr) auto) / minmax(0, 1fr); padding: 8px 8px 0; gap: 0; }
-  article { margin-bottom: 8px; }
-  .info { padding: 6px 10px 8px; }
-  .turn .num { flex: 1; text-align: center; }
-  /* 信息排成两三行，把高度留给图片 */
-  .info :deep(dl) { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.mark, .note { position: absolute; left: 0; padding: 0.3rem 0.7rem; font-size: 0.8rem; font-weight: 700; pointer-events: none; }
+.mark { top: 0; background: var(--kill); color: #fff; }
+.note { bottom: 0; background: #161616; color: #ededed; }
+.info { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 0.4rem; max-height: 40dvh; padding: 0.6rem 0.8rem 0.7rem; overflow-y: auto; }
+.head { display: flex; align-items: center; gap: 0.6rem; }
+.head .like { flex: 1; min-width: 0; }
+.action { flex: none; padding-bottom: calc(0.7rem + env(safe-area-inset-bottom, 0px)); }
+.action footer { flex: 1; }
+@media (max-width: 1020px) { header .notices { min-width: 0; } }
+@media (max-width: 719px) {
+  header { gap: 0.3rem; padding-inline: 0.5rem; }
+  header .ef-btn { min-width: 2.3rem; padding-inline: 0.5rem 0.7rem; }
+  header .num { min-width: 3.4rem; }
+  .notices { position: static; }
+  .notices > :deep(.toasts) { top: 100%; right: 0; left: 0; width: auto; max-width: none; transform: none; }
+  .notices > :deep(.toasts > *) { width: 100%; }
+  .turn { padding-inline: 0.5rem; gap: 0.4rem; }
+  .turn .num { flex: 1; font-size: 0.78rem; text-align: center; }
+  .panes { gap: 0 0.5rem; padding: 0.5rem; }
+  .info { padding: 0.4rem 0.6rem 0.5rem; }
+}
+/* 手机竖着拿时上下排 */
+@media (max-width: 559px) {
+  .panes { grid-template: repeat(var(--n), minmax(0, 1fr) auto) / minmax(0, 1fr); gap: 0; padding-bottom: 0; }
+  article { margin-bottom: 0.5rem; }
+}
+/* 屏幕小时，信息排成两三行，把高度留给图片 */
+@media (max-width: 719px), (max-height: 640px) {
+  .info :deep(dl) { display: flex; flex-wrap: wrap; gap: 0 0.75rem; }
   .info :deep(dt) { display: none; }
-  .info :deep(dd:first-of-type) { flex: 0 0 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .info :deep(dd) { padding: 0; border: 0; }
+  .info :deep(dd:first-of-type) { flex: 0 0 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 </style>

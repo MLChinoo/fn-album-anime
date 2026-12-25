@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { NButton, NSelect, NSpin, useMessage } from 'naive-ui'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
-import { api, image, type Album, type Photo, type Why } from '../api'
-import { offerUndo, phaseText, refreshSummary, remember, store, taken, useKeys, useRun } from '../store'
+import { api, image, type Photo, type Why } from '../api'
+import { albums, notify, num, offerUndo, pad, phaseText, refreshAlbums, refreshSummary, remember, store, taken, useKeys, useRun } from '../store'
+import ActionBar from './ActionBar.vue'
+import Blank from './Blank.vue'
 import Candidates from './Candidates.vue'
-import ConfirmDelete from './ConfirmDelete.vue'
+import Closing from './Closing.vue'
+import Confirm from './Confirm.vue'
 import NewCharacter from './NewCharacter.vue'
 import PhotoFigure from './PhotoFigure.vue'
 import { usePhotos } from './photoList'
 import PhotoWall from './PhotoWall.vue'
+import Roster from './Roster.vue'
 
 const props = defineProps<{ tier: 'maybe' | 'unknown' | 'ignored'; why: Why | '' }>()
 const ignored = props.tier === 'ignored'
@@ -17,11 +20,10 @@ const { run, busy } = useRun()
 // 未识别的照片多，先在图片墙上成批挑出不用管的
 const wall = ref(props.tier !== 'maybe')
 function openAt(i: number) { index.value = i; wall.value = false; scrollTo({ top: 0 }) }
+const total = computed(() => Math.max(items.value.length, (props.why ? store.summary?.why[props.why] : store.summary?.[props.tier]) ?? 0))
 
-const albums = shallowRef<Album[]>([])
 const { run: load } = useRun()
-const loadAlbums = () => load(async () => { albums.value = await api<Album[]>('GET', '/albums') })
-const options = computed(() => albums.value.map((a) => ({ value: a.id, label: a.name })))
+const loadAlbums = () => load(refreshAlbums)
 const limits = ref({ high: 0.12, maybe: 0.178 })
 onMounted(async () => {
   void fetchMore()
@@ -47,12 +49,17 @@ const people = computed(() => {
     candidates: p.candidates.filter((c) => all.length === 1 || c.distance <= limits.value.maybe).map((c) => ({ ...c, key: ++n })),
   }))
 })
-const nameOf = (id: number) => albums.value.find((a) => a.id === id)?.name
-  ?? people.value.flatMap((p) => p.candidates).find((c) => c.album_id === id)?.name ?? '所选相册'
+const candidates = computed(() => people.value.flatMap((p) => p.candidates))
+const nameOf = (id: number) => albums.value.find((a) => a.id === id)?.name ?? candidates.value.find((c) => c.album_id === id)?.name ?? '所选相册'
 const names = computed(() => chosen.value.map((id) => `「${nameOf(id)}」`).join(''))
+/** 选了、但不在候选里的 */
+const others = computed(() => chosen.value.filter((id) => !candidates.value.some((c) => c.album_id === id)).map((id) => ({ id, name: nameOf(id) })))
 const notes: Record<Why, string> = {
   other: '', real: '可能是实拍照片，也可能是误判', small: '人物太小，候选仅供参考', failed: '飞牛没有给出可用的缩略图，所以没有识别',
 }
+const choosing = ref(false)
+const choices = computed(() => albums.value.map((a) => ({ id: a.id, name: a.name, note: `${num(a.photo_count)} 张`, album: a })))
+function choose() { choosing.value = true; void loadAlbums() }
 
 // ---- 加入、忽略、放回 ----
 async function finish(ids: number[], undo: Parameters<typeof offerUndo>[0], text: string, seconds: number) {
@@ -73,50 +80,46 @@ const ignore = (ids: number[]) => run(async () => {
   const r = await api<{ batch: number }>('POST', '/review/ignore', { ids })
   await finish(ids, r.batch, `${ids.length} 张已忽略`, 30)
 })
-const message = useMessage()
 const putBack = (ids: number[]) => run(async () => {
   if (!ids.length) return
   const { shown } = await api<{ shown: number }>('POST', '/review/unignore', { ids })
   remove(ids)
   const hidden = ids.length - shown
-  message.success(`${ids.length} 张已放回审核${hidden ? `，其中 ${hidden} 张不符合现在的扫描设置，暂时不会显示` : ''}`)
+  notify(`${ids.length} 张已放回审核${hidden ? `，其中 ${hidden} 张不符合现在的扫描设置，暂时不会显示` : ''}`)
   await refreshSummary()
   if (!items.value.length) await fetchMore()
 })
 
 // ---- 没有对应的相册：输入名字，新建一个 ----
-const naming = ref(false)
-const unnamed = shallowRef<number[]>([]) // 关闭动画期间仍要显示，所以不随 naming 清空
+const naming = shallowRef<number[]>()
 const also = computed(() => (wall.value ? '' : names.value))
 function name(ids: number[]) {
   if (!ids.length) return
-  unnamed.value = ids
-  naming.value = true
+  naming.value = ids
   void loadAlbums()
 }
 const assign = (name: string, both: boolean) => run(async () => {
-  const ids = unnamed.value
-  if (!naming.value) return
+  const ids = naming.value
+  if (!ids) return
   const r = await api<{ batch: number; count: number; new: boolean; undo_seconds: number }>('POST', '/review/assign', { ids, name, albums: both ? chosen.value : [] })
-  naming.value = false
+  naming.value = undefined
   if (r.new) remember(name)
   await finish(ids, r.batch, `${r.count > 1 ? `${r.count} 张` : ''}将加入${both ? also.value : ''}「${name}」${r.new ? '（新建）' : ''}`, r.undo_seconds)
 })
 
 // ---- 删除：确认后移到飞牛相册自带的回收站 ----
-const asking = ref(false)
-const target = shallowRef<Photo>() // 关闭动画期间仍要显示，所以不随 asking 清空
-function ask() { target.value = photo.value; asking.value = true }
+const asking = shallowRef<Photo>()
+const ask = () => { asking.value = photo.value }
 const recycle = () => run(async () => {
-  const p = target.value
-  if (!p || !asking.value) return
+  const p = asking.value
+  if (!p) return
   await api('POST', `/review/photos/${p.id}/recycle`)
-  asking.value = false
+  asking.value = undefined
   await finish([p.id], () => api('POST', `/review/photos/${p.id}/restore`), `${p.name} 已移到飞牛回收站`, 30)
 })
 
 useKeys((e) => {
-  if (wall.value || !photo.value || asking.value || naming.value) return
+  if (wall.value || !photo.value || asking.value || naming.value || choosing.value) return
   const button = e.target instanceof HTMLElement ? e.target.closest('button') : null
   const k = e.key.toLowerCase()
   if (k === 'delete') ask()
@@ -129,97 +132,110 @@ useKeys((e) => {
   } else if (k === 'i') void ignore([photo.value.id])
   else if (k === 'u') name([photo.value.id])
   else if (/^[1-9]$/.test(k)) {
-    const c = people.value.flatMap((p) => p.candidates).find((c) => c.key === Number(k))
+    const c = candidates.value.find((c) => c.key === Number(k))
     if (!c) return
     toggle(c.album_id)
   } else return
+  // 刚点过分类之类的按钮：之后按回车应该是加入，不是再点它一次
+  if (button && !button.hasAttribute('data-pick')) button.blur()
   e.preventDefault()
 })
 </script>
 
 <template>
-  <div v-if="!items.length" class="empty">
-    <NSpin v-if="loading" />
-    <template v-else>
-      <h2>{{ { maybe: '没有待确认的照片', unknown: '没有未识别的照片', ignored: '没有忽略的照片' }[tier] }}</h2>
-      <p class="muted">{{ ignored ? '审核时点了“忽略”的照片会放在这里' : phaseText(store.tasks) }}。</p>
-    </template>
-  </div>
+  <Blank v-if="!items.length && loading" wait title="正在读取" en="Loading" />
+  <Blank v-else-if="!items.length" :title="{ maybe: '没有待确认的照片', unknown: '没有未识别的照片', ignored: '没有忽略的照片' }[tier]" :en="{ maybe: 'To check', unknown: 'Unknown', ignored: 'Ignored' }[tier]">
+    <p>{{ ignored ? '审核时点了“忽略”的照片会放在这里' : phaseText(store.tasks) }}。</p>
+  </Blank>
 
   <PhotoWall v-else-if="wall" v-model:picked="picked" :photos="items" :more="more" :loading="loading" @open="openAt" @more="fetchMore">
-    <NButton v-if="ignored" type="primary" :disabled="!picked.size" :loading="busy" @click="putBack([...picked])">放回审核</NButton>
+    <button v-if="ignored" type="button" class="ef-btn go" :disabled="!picked.size" :aria-busy="busy || undefined" @click="putBack([...picked])">放回审核</button>
     <template v-else>
-      <NButton :disabled="!picked.size || busy" @click="name([...picked])">新建角色…</NButton>
-      <NButton type="primary" :disabled="!picked.size" :loading="busy" @click="ignore([...picked])">忽略</NButton>
+      <button type="button" class="ef-btn" :disabled="!picked.size || busy" @click="name([...picked])">新建角色…</button>
+      <button type="button" class="ef-btn go" :disabled="!picked.size" :aria-busy="busy || undefined" @click="ignore([...picked])">忽略</button>
     </template>
   </PhotoWall>
 
   <section v-else-if="photo" class="single">
     <PhotoFigure :key="photo.id" :photo="photo" />
     <div class="side">
-      <div class="row head">
-        <NButton v-if="tier !== 'maybe'" size="small" @click="wall = true">返回图片墙</NButton>
-        <div class="grow"><div class="cut">{{ photo.name }}</div><div class="muted small num">{{ taken(photo.taken) }}</div></div>
-        <NButton size="small" :disabled="index === 0" aria-label="上一张" @click="go(-1)">‹</NButton>
-        <NButton size="small" :disabled="index >= items.length - 1" aria-label="下一张" @click="go(1)">›</NButton>
+      <div class="about">
+        <p class="ef-eyebrow slash"><span class="desk">Photo </span>{{ pad(index + 1) }} / {{ pad(total) }}</p>
+        <h2>{{ photo.name }}</h2>
+        <p class="ef-field">{{ taken(photo.taken) }}</p>
+        <div class="steps">
+          <button v-if="tier !== 'maybe'" type="button" class="ef-btn small back" @click="wall = true">返回图片墙</button>
+          <button type="button" class="ef-btn small" :disabled="index === 0" aria-label="上一张" @click="go(-1)">←</button>
+          <button type="button" class="ef-btn small" :disabled="index >= items.length - 1" aria-label="下一张" @click="go(1)">→</button>
+        </div>
       </div>
-      <p v-if="photo.moved_from" class="moved small">从「{{ photo.moved_from }}」移来，请选择正确的角色</p>
+      <p v-if="photo.moved_from" class="ef-notice" data-flag="移来"><span>原来在「{{ photo.moved_from }}」，请选择正确的角色</span></p>
       <p v-if="notes[photo.why]" class="muted small">{{ notes[photo.why] }}</p>
       <p v-if="photo.accepted.length" class="small">已确认：{{ photo.accepted.join('、') }}</p>
-      <template v-if="ignored">
-        <NButton type="primary" size="large" block :loading="busy" @click="putBack([photo.id])">放回审核</NButton>
-        <NButton type="error" ghost block :disabled="busy" @click="ask">删除…</NButton>
-        <p class="keys muted small"><kbd>Delete</kbd> 删除　<kbd>←</kbd> <kbd>→</kbd> 前后翻看</p>
-      </template>
-      <template v-else>
-        <Candidates :people="people" :chosen="chosen" :limits="limits" @toggle="toggle" />
-        <div class="actions">
-          <NSelect v-model:value="chosen" multiple filterable clearable :options="options" placeholder="搜索已有的角色" aria-label="要加入的相册" @update:show="$event && loadAlbums()" />
-          <NButton type="primary" size="large" block :disabled="!chosen.length" :loading="busy" @click="confirm">
-            <span class="cut">{{ chosen.length ? `加入${names}` : '先选择角色' }}</span>
-          </NButton>
-          <div class="three">
-            <NButton title="还没有这个角色的相册" :disabled="busy" @click="name([photo.id])">新建角色…</NButton>
-            <NButton title="不需要归类" :disabled="busy" @click="ignore([photo.id])">忽略</NButton>
-            <NButton type="error" ghost :disabled="busy" @click="ask">删除…</NButton>
-          </div>
-          <p class="keys muted small"><kbd>1</kbd>–<kbd>9</kbd> 选角色　<kbd>Enter</kbd> 加入　<kbd>U</kbd> 新建角色　<kbd>I</kbd> 忽略　<kbd>Delete</kbd> 删除　<kbd>←</kbd> <kbd>→</kbd> 前后翻看</p>
-        </div>
-      </template>
+      <Candidates v-if="!ignored" :people="people" :others="others" :chosen="chosen" :limits="limits" @toggle="toggle">
+        <!-- 已经选了角色时，回车是提交，不再打开名单 -->
+        <button type="button" class="ef-btn small" :data-pick="chosen.length ? '' : undefined" @click="choose">其他角色…</button>
+        <button type="button" class="ef-btn small" title="还没有这个角色的相册" :disabled="busy" @click="name([photo.id])">新建角色…</button>
+      </Candidates>
     </div>
   </section>
 
-  <NewCharacter :show="naming" :count="unnamed.length" :albums="albums" :busy="busy" :also="also" :also-first="people.length > 1" @close="naming = false" @submit="assign" />
-  <ConfirmDelete :show="asking" title="删除这张照片？" :busy="busy" @close="asking = false" @confirm="recycle">
-    <div v-if="target" class="ask">
-      <img :src="image(target.id, 's')" alt="" />
+  <ActionBar v-if="items.length && !wall && photo">
+    <template #hint>
+      <template v-if="ignored"><span><kbd>Delete</kbd>删除</span><span><kbd>←</kbd><kbd>→</kbd>前后翻看</span></template>
+      <template v-else><span><kbd>1–9</kbd>选角色</span><span><kbd>Enter</kbd>加入</span><span><kbd>←</kbd><kbd>→</kbd>前后翻看</span><span><kbd>U</kbd>新建角色</span><span><kbd>I</kbd>忽略</span></template>
+    </template>
+    <button type="button" class="ef-btn danger" :disabled="busy" @click="ask">删除…</button>
+    <button v-if="ignored" type="button" class="ef-btn go" :aria-busy="busy || undefined" @click="putBack([photo.id])">放回审核</button>
+    <template v-else>
+      <button type="button" class="ef-btn" title="不需要归类" :disabled="busy" @click="ignore([photo.id])">忽略</button>
+      <button type="button" class="ef-btn go" :disabled="!chosen.length" :aria-busy="busy || undefined" @click="confirm"><span>{{ chosen.length ? `加入${names}` : '先选择角色' }}</span></button>
+    </template>
+  </ActionBar>
+
+  <Closing><Roster v-if="choosing" title="其他角色" multiple :choices="choices" :chosen="chosen" @close="choosing = false" @pick="toggle" /></Closing>
+  <Closing><NewCharacter v-if="naming" :count="naming.length" :busy="busy" :also="also" :also-first="people.length > 1" @close="naming = undefined" @submit="assign" /></Closing>
+  <Closing><Confirm v-if="asking" title="删除这张照片？" action="移到回收站" removing :busy="busy" @close="asking = undefined" @confirm="recycle">
+    <div class="target">
+      <img :src="image(asking.id, 's')" alt="" />
       <div>
-        <p class="cut">{{ target.name }}</p>
+        <p><b>{{ asking.name }}</b></p>
         <p>会移到飞牛相册的回收站，<b>30 天后飞牛会把原图从磁盘彻底删除</b>。在那之前，可以到飞牛相册的回收站里还原。</p>
-        <p v-if="target.accepted.length">它已加入{{ target.accepted.map((n) => `「${n}」`).join('') }}，也会从相册里消失。</p>
+        <p v-if="asking.accepted.length">它已加入{{ asking.accepted.map((n) => `「${n}」`).join('') }}，也会从相册里消失。</p>
       </div>
     </div>
-  </ConfirmDelete>
+  </Confirm></Closing>
 </template>
 
 <style scoped>
-.single { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; padding: 0 20px 20px; height: calc(100dvh - var(--bar) - 58px); min-height: 460px; }
+/* 刚好占满标题栏和操作条之间：自己的内容不参与计算高度，放不下的在右栏里滚动 */
+.single { flex: 1 0 26rem; contain: size; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) 23rem; gap: 1.75rem; padding: 1rem var(--ef-pad); }
 /* 列宽固定，不被长名字撑出横向滚动条 */
-.side { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px; overflow-y: auto; padding: 2px 2px 0; }
-.head { flex-wrap: nowrap; }
-.moved { padding: 7px 12px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); }
-/* 人物多时候选会很长，操作按钮始终可见 */
-.actions { position: sticky; bottom: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 10px 0; background: var(--bg); }
-.actions :deep(.n-button__content) { min-width: 0; }
-.three { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 10px; }
-.ask { display: flex; gap: 14px; }
-.ask img { width: 84px; height: 112px; flex: none; object-fit: cover; border-radius: 8px; background: var(--hole); }
-.ask > div { min-width: 0; }
-.ask p { margin: 0 0 8px; }
-.ask .cut { font-weight: 600; }
-@media (max-width: 820px) {
-  .single { display: block; height: auto; padding: 0 14px 20px; }
-  .side { overflow: visible; padding-bottom: 0; }
+.side { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 0.7rem; padding-right: 0.25rem; overflow-y: auto; scrollbar-width: thin; }
+.about { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.35rem 0.6rem; }
+.about :is(h2, .ef-field) { grid-column: 1 / -1; }
+.about .ef-eyebrow { white-space: nowrap; }
+.steps { grid-area: 1 / 2; display: flex; gap: 0.4rem; }
+h2 { font-size: 1.25rem; font-weight: 800; line-height: 1.35; overflow-wrap: anywhere; }
+.ef-notice span { min-width: 0; overflow-wrap: anywhere; }
+.target { display: flex; gap: 1rem; margin-top: 0.8rem; }
+.target img { flex: none; width: 6rem; height: 8rem; object-fit: cover; background: var(--ef-chip); }
+.target > div { min-width: 0; }
+.target p { margin: 0 0 0.5rem; }
+.target b { color: var(--ef-ink); overflow-wrap: anywhere; }
+@media (max-width: 860px) { .single { grid-template-columns: minmax(0, 1fr) 19rem; gap: 1.25rem; } }
+@media (max-width: 719px) {
+  /* 图片占满剩下的高度，不用翻页就能看到候选角色 */
+  .single { position: relative; display: flex; flex: 1; flex-direction: column; gap: 0.5rem; contain: none; padding-block: 0.8rem; }
+  .single > figure { flex: 1 0 12.5rem; }
+  .side { gap: 0.5rem; padding: 0; overflow: visible; }
+  .about { grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 0.7rem; }
+  .about h2 { grid-area: 1 / 1 / 2 / 3; font-size: 1rem; font-stretch: 85%; }
+  .about .ef-eyebrow { grid-area: 2 / 1; letter-spacing: 0.05em; }
+  .about .ef-field { grid-area: 2 / 2; }
+  .steps { grid-area: 1 / 3 / 3 / 4; }
+  .steps .ef-btn { min-width: 2.75rem; min-height: 2.75rem; }
+  .steps .back { position: absolute; top: 0.8rem; left: var(--ef-pad); --fill: #161616; color: #ededed; }
+  .ef-notice { padding-block: 0.4rem; font-size: 0.85rem; }
 }
-@media (max-width: 720px) { .actions { bottom: calc(var(--bar) + env(safe-area-inset-bottom)); gap: 8px; } }
 </style>

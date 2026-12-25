@@ -3,11 +3,9 @@
 use std::fs;
 use std::sync::atomic::AtomicU64;
 
-use serde_json::json;
-
 use super::fake::feature;
 use super::*;
-use crate::{api, db, review, suggest};
+use crate::{db, review, suggest};
 
 /// 接近真实图库的数据：2.3 万张照片，大多是范围外的旧照片，或相册里用不着识别的；130 个角色相册，多数很小、凑不够参考图。
 /// 编号从 10001 开始：先是 110 个小相册（各 15 张），再是 20 个大相册（各 540 张），然后是未归类的新照片和旧照片。
@@ -37,9 +35,7 @@ async fn repeated_queries_stay_cheap_in_a_full_size_library() {
     let count = steps.clone();
     w.app.db.call(move |c| Ok(c.progress_handler(100, Some(move || { count.fetch_add(100, Relaxed); false }))?)).await.unwrap();
 
-    let url = listen(api::router(w.app.clone())).await;
-    let r = client().post(format!("{url}/api/setup")).header("content-type", "application/json").body(json!({"password": "long enough"}).to_string()).send().await.unwrap();
-    let cookie = r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let (url, cookie) = sign_in(&w.app).await;
     let mut slow = vec![];
     for path in ["/state", "/tasks", "/albums", "/review", "/review/photos?tier=unknown", "/duplicates", "/duplicates/groups?tier=same", "/settings", "/events", "/writes", "/update"] {
         steps.store(0, Relaxed);

@@ -10,10 +10,10 @@ const emit = defineEmits<{ toggle: [id: number]; zoom: [id: number]; remove: [];
 </script>
 
 <template>
-  <article class="panel group">
+  <article class="ef-panel group">
     <ul>
       <li v-for="p in group.photos" :key="p.id" :data-photo="p.id">
-        <PhotoTile :id="p.id" class="whole" :label="`${p.name}，${removed.has(p.id) ? '将移到回收站' : '保留'}`" :pressed="!removed.has(p.id)" :mark="removed.has(p.id) ? '移到回收站' : ''"
+        <PhotoTile :id="p.id" class="whole" :label="`${p.name}，${removed.has(p.id) ? '将移到回收站' : '保留'}`" :pressed="!removed.has(p.id)" :mark="removed.has(p.id) ? '移到回收站' : ''" removing
           :zoom-label="`放大对比 ${p.name}`" @toggle="emit('toggle', p.id)" @zoom="emit('zoom', p.id)" />
         <Likeness :photo="p" />
         <PhotoFacts :photo="p" :group="group" />
@@ -24,14 +24,15 @@ const emit = defineEmits<{ toggle: [id: number]; zoom: [id: number]; remove: [];
 </template>
 
 <style scoped>
-.group { padding: 14px; display: grid; gap: 12px; }
-ul { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.group { display: grid; grid-template-rows: 1fr auto; gap: 1rem; }
+ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10.5rem, 100%), 1fr)); align-content: start; gap: 1.1rem 1rem; }
 li { min-width: 0; }
 /* 对比时要看到完整画面 */
-li > .whole { aspect-ratio: 1; margin-bottom: 6px; }
+.whole { --tile: 1; margin-bottom: 0.5rem; }
 .whole :deep(img) { object-fit: contain; object-position: center; }
-@media (max-width: 720px) {
-  .group { padding: 10px; }
-  ul { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.like { margin-bottom: 0.25rem; }
+@media (max-width: 719px) {
+  .group { padding: 0.9rem 0.8rem; }
+  ul { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.9rem 0.7rem; }
 }
 </style>

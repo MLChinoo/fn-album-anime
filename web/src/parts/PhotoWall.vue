@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { NButton, NSpin } from 'naive-ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { Photo } from '../api'
+import { num, taken } from '../store'
+import ActionBar from './ActionBar.vue'
 import PhotoTile from './PhotoTile.vue'
 
 /** 图片墙：成批选中照片，插槽放操作按钮 */
@@ -21,34 +22,31 @@ onUnmounted(() => seen.disconnect())
 </script>
 
 <template>
-  <section>
-    <div class="bar pinned">
-      <NButton size="small" @click="pickAll">{{ allPicked ? '取消全选' : `选中已显示的 ${photos.length} 张` }}</NButton>
-      <span class="grow muted small">{{ picked.size ? `已选 ${picked.size} 张` : '点一下选中，点右下角逐张处理' }}</span>
-      <slot />
-    </div>
+  <section class="photos">
+    <p class="muted small tip">点照片可以选中，点右上角逐张处理。</p>
     <ul class="wall">
       <li v-for="(p, i) in photos" :key="p.id" :class="{ on: picked.has(p.id) }">
         <PhotoTile :id="p.id" :label="p.name" :pressed="picked.has(p.id)" :zoom-label="`逐张处理，从 ${p.name} 开始`" @toggle="pick(p.id)" @zoom="emit('open', i)">
-          <span v-if="picked.has(p.id)" class="check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7" /></svg></span>
+          <span v-if="picked.has(p.id)" class="check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m3 8.5 3.5 3.5L13 4.5" /></svg></span>
         </PhotoTile>
+        <p class="cap ef-field">{{ taken(p.taken).slice(0, 10) }}</p>
       </li>
     </ul>
-    <div ref="end" class="empty"><NSpin v-if="loading" size="small" /><span v-else-if="!more" class="muted small">没有更多了</span></div>
+    <div ref="end" class="end"><div v-if="loading" class="ef-progress is-unknown" aria-label="正在载入"><i /></div><span v-else-if="!more" class="muted small">没有更多了</span></div>
+    <ActionBar :label="picked.size ? `已选 ${num(picked.size)} 张` : `已显示 ${num(photos.length)} 张，还没有选中`">
+      <button type="button" class="ef-btn" @click="pickAll">{{ allPicked ? '取消全选' : `选中已显示的 ${photos.length} 张` }}</button>
+      <slot />
+    </ActionBar>
   </section>
 </template>
 
 <style scoped>
-section { padding: 0 20px 60px; }
-.bar { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
-.wall { margin-top: 4px; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
-.wall .on > .tile, .wall .tile:focus-within { outline: 3px solid var(--accent); outline-offset: 0; }
-.check { position: absolute; left: 6px; top: 6px; width: 24px; height: 24px; border-radius: 12px; background: var(--accent); display: grid; place-items: center; }
-.check svg { width: 15px; fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-@media (max-width: 720px) {
-  section { padding: 0 14px 20px; }
-  .bar { flex-wrap: wrap; }
-  .bar .grow { order: 4; flex-basis: 100%; }
-  .wall { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
-}
+.photos { padding: 0.9rem var(--ef-pad) 2rem; }
+.tip { margin-bottom: 0.8rem; }
+.on > .tile { outline: 3px solid var(--ef-trace); }
+.check { position: absolute; top: 0; left: 0; z-index: 2; display: grid; place-items: center; width: 2.1rem; height: 2.1rem; background: linear-gradient(-45deg, transparent var(--ef-cut), var(--ef-signal) calc(var(--ef-cut) + 0.5px)); color: var(--ef-on-signal); }
+.check svg { width: 1.1rem; margin: -0.2rem 0 0 -0.2rem; fill: none; stroke: currentColor; stroke-width: 2.4; }
+.end { display: grid; justify-items: center; min-height: 3rem; padding-top: 1.5rem; }
+.ef-progress { width: 12rem; }
+@media (max-width: 719px) { .photos { padding-block: 0.7rem 1rem; } .tip { margin-bottom: 0.6rem; } }
 </style>

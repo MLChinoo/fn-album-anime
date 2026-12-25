@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { NButton } from 'naive-ui'
 import { computed } from 'vue'
 import type { DupGroup } from '../api'
 
@@ -17,23 +16,25 @@ const moving = computed(() => {
 
 <template>
   <footer>
-    <p class="grow small" :class="moving && !(inherit && kept.length) ? 'bad' : 'muted'">
+    <p>
       <template v-if="moving && inherit && kept.length">保留的照片会先加入{{ moving }}。</template>
-      <template v-else-if="moving">{{ moving }}里将不再有这张图。</template>
+      <template v-else-if="moving"><span class="flag">注意</span>{{ moving }}里将不再有这张图。</template>
     </p>
-    <NButton :disabled="busy" @click="emit('keep')">都保留</NButton>
-    <NButton :type="gone.length ? 'error' : 'default'" :disabled="!gone.length || busy" @click="emit('remove')">
+    <button type="button" class="ef-btn" :disabled="busy" @click="emit('keep')">都保留</button>
+    <button type="button" class="ef-btn" :class="{ kill: gone.length }" :disabled="!gone.length || busy" @click="emit('remove')">
       {{ !gone.length ? '先选择要删的' : kept.length ? `保留 ${kept.length} 张，删除 ${gone.length} 张` : `${gone.length} 张全部删除…` }}
-    </NButton>
+    </button>
   </footer>
 </template>
 
 <style scoped>
-footer { display: flex; align-items: center; gap: 10px; }
-@media (max-width: 720px) {
+footer { display: flex; align-items: center; gap: 0.6rem; }
+p { flex: 1; min-width: 0; color: var(--ef-ink-2); font-size: 0.85rem; overflow-wrap: anywhere; }
+.flag { margin-right: 0.5em; padding: 0 0.4em; background: var(--ef-signal); color: var(--ef-on-signal); font-weight: 700; }
+@media (max-width: 719px) {
   footer { flex-wrap: wrap; }
-  footer p { flex-basis: 100%; }
-  footer p:empty { display: none; }
-  footer :deep(button) { flex: 1; }
+  p { flex-basis: 100%; }
+  p:empty { display: none; }
+  .ef-btn { flex: 1; }
 }
 </style>

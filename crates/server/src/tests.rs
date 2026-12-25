@@ -142,6 +142,14 @@ impl World {
     }
 }
 
+/// 启动网页服务，设好密码并登录。返回地址和登录凭据
+async fn sign_in(app: &Arc<App>) -> (String, String) {
+    let url = listen(crate::api::router(app.clone())).await;
+    let r = client().post(format!("{url}/api/setup")).header("content-type", "application/json").body(r#"{"password":"long enough"}"#).send().await.unwrap();
+    let cookie = r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    (url, cookie)
+}
+
 fn client() -> reqwest::Client {
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());

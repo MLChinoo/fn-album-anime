@@ -1,5 +1,8 @@
 import { createApp } from 'vue'
-import App from './App.vue'
+import '@fontsource-variable/noto-sans-sc'
+import '@fontsource-variable/saira/standard.css'
+import './kit/endfield.css'
 import './style.css'
+import Shell from './Shell.vue'
 
-createApp(App).mount('#app')
+createApp(Shell).mount('#app')

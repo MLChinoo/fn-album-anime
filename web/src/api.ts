@@ -14,11 +14,14 @@ export type Why = 'other' | 'real' | 'small' | 'failed'
 export interface Summary { high: number; maybe: number; unknown: number; ignored: number; why: Partial<Record<Why, number>>; groups: Group[] }
 export interface GroupPhoto { id: number; name: string; taken: string; distance: number; others: string | null }
 export interface Candidate { album_id: number; name: string; distance: number }
-export interface Person { bbox: { x0: number; y0: number; x1: number; y1: number }; candidates: Candidate[] }
+export interface Box { x0: number; y0: number; x1: number; y1: number }
+export interface Person { bbox: Box; candidates: Candidate[] }
 export interface Photo { id: number; name: string; taken: string; people: Person[]; proposals: number[]; accepted: string[]; moved_from: string | null; why: Why }
 export interface Album {
   id: number; name: string; photo_count: number; enabled: boolean
   references: number; small: boolean; cover: number | null
+  /** 封面里的人物：位置以缩略图的像素计，area 是占整张图的比例 */
+  person: { bbox: Box; area: number } | null
 }
 export interface Tasks {
   phase: string; error: string | null; paused: boolean; last_sync: number | null

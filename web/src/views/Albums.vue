@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { NButton, NCheckbox, NInput, NRadioButton, NRadioGroup, NSpin } from 'naive-ui'
 import { computed, onUnmounted, ref } from 'vue'
-import { api, type Album, type Tasks } from '../api'
-import Thumb from '../parts/Thumb.vue'
-import { num, refreshState, useRun } from '../store'
+import { api, type Tasks } from '../api'
+import ActionBar from '../parts/ActionBar.vue'
+import Blank from '../parts/Blank.vue'
+import Portrait from '../parts/Portrait.vue'
+import { albums, num, refreshAlbums, refreshState, useRun } from '../store'
 
 /** first：初次设置，还没有选择过相册 */
 const props = defineProps<{ first?: boolean }>()
-const albums = ref<Album[]>([])
 const chosen = ref(new Set<number>())
 const ready = ref(false)
 const problem = ref('')
@@ -22,8 +22,8 @@ async function load() {
     const t = await api<Tasks>('GET', '/tasks')
     problem.value = t.error ?? ''
     if (t.last_sync) {
-      albums.value = await api<Album[]>('GET', '/albums')
-      chosen.value = new Set(albums.value.filter((a) => a.enabled).map((a) => a.id))
+      await refreshAlbums()
+      reset()
       ready.value = true
       return
     }
@@ -49,58 +49,75 @@ const save = () => run(async () => {
   await refreshState()
   if (!props.first) await load()
 }, props.first ? undefined : '已保存，正在按新的相册重新比对')
-const reset = () => { chosen.value = new Set(albums.value.filter((a) => a.enabled).map((a) => a.id)) }
+function reset() { chosen.value = new Set(albums.value.filter((a) => a.enabled).map((a) => a.id)) }
+const photos = computed(() => albums.value.reduce((n, a) => n + a.photo_count, 0))
 </script>
 
 <template>
-  <div :class="{ wide: !first }">
-    <div class="stack">
-      <div>
-        <h1>{{ first ? '选择角色相册' : '相册' }}</h1>
-        <p class="muted">勾选以角色命名的相册，程序用里面的照片学习角色长相。勾得越全认得越准，因为没勾选的角色可能被认成相似的角色。风景、合集这类相册不要勾选。</p>
+  <section class="wide">
+    <div class="ef-head">
+      <h1>{{ first ? '选择角色相册' : '相册' }}<small>Albums</small></h1>
+      <p>勾选以角色命名的相册，程序用里面的照片学习角色长相。勾得越全认得越准，因为没勾选的角色可能被认成相似的角色。风景、合集这类相册不要勾选。</p>
+    </div>
+    <Blank v-if="!ready" wait title="正在读取飞牛图库" en="Loading">
+      <p>约需一分钟。</p>
+      <p v-if="problem" class="ef-notice" data-flag="出错">{{ problem }}</p>
+    </Blank>
+    <template v-else>
+      <div class="ef-figs">
+        <div><b>{{ num(albums.length) }}</b><span>个相册</span></div>
+        <div><b>{{ num(chosen.size) }}</b><span>参与识别</span></div>
+        <div><b>{{ num(photos) }}</b><span>张照片</span></div>
       </div>
-      <div v-if="!ready" class="empty">
-        <NSpin /><p>正在读取飞牛图库，约需一分钟</p>
-        <p v-if="problem" class="bad">{{ problem }}</p>
-      </div>
-      <template v-else>
-        <div class="row">
-          <NInput v-model:value="search" class="search" placeholder="搜索相册" clearable />
-          <NRadioGroup v-if="!first" v-model:value="show">
-            <NRadioButton value="all">全部</NRadioButton><NRadioButton value="on">参与识别</NRadioButton><NRadioButton value="off">未参与</NRadioButton>
-          </NRadioGroup>
-          <NButton :disabled="!shown.length" @click="setAll">{{ allOn ? '全部取消' : '全选' }}</NButton>
+      <div class="tools">
+        <div class="ef-search"><input v-model="search" type="search" aria-label="搜索相册" placeholder="搜索相册" autocomplete="off" /></div>
+        <div v-if="!first" class="choices" role="radiogroup" aria-label="显示哪些相册">
+          <label v-for="[id, name] in [['all', '全部'], ['on', '参与识别'], ['off', '未参与']]" :key="id"><input v-model="show" type="radio" name="show" :value="id" />{{ name }}</label>
         </div>
-        <ul>
-          <li v-for="a in shown" :key="a.id" class="panel" :class="{ on: chosen.has(a.id) }" @click="toggle(a.id)">
-            <span class="cover"><Thumb v-if="a.cover" :id="a.cover" alt="" /></span>
-            <span class="grow">
-              <span class="name">{{ a.name }}</span>
-              <span class="muted small num block">{{ num(a.photo_count) }} 张{{ a.enabled ? `，参考图 ${a.references} 张` : '' }}</span>
-              <span v-if="a.small && chosen.has(a.id)" class="muted small block">照片少，只逐张确认</span>
+        <button type="button" class="ef-btn" :disabled="!shown.length" @click="setAll">{{ allOn ? '全部取消' : '全选' }}</button>
+      </div>
+      <ul>
+        <li v-for="a in shown" :key="a.id">
+          <label :class="{ off: !chosen.has(a.id) }">
+            <Portrait :album="a" />
+            <span class="text">
+              <b>{{ a.name }}</b>
+              <span class="ef-field">{{ num(a.photo_count) }} 张{{ a.enabled ? `，参考图 ${a.references} 张` : '' }}</span>
+              <span v-if="a.small && chosen.has(a.id)" class="ef-field">照片少，只逐张确认</span>
             </span>
-            <NCheckbox :checked="chosen.has(a.id)" :aria-label="a.name" @click.stop @update:checked="toggle(a.id)" />
-          </li>
-        </ul>
-        <p v-if="!shown.length" class="empty muted">没有符合条件的相册</p>
-      </template>
-    </div>
-    <div v-if="ready && (first || changed.length)" class="save panel">
-      <span class="grow">{{ first ? `已选 ${chosen.size} 个相册` : `改动了 ${changed.length} 个相册` }}</span>
-      <NButton v-if="!first" quaternary @click="reset">放弃</NButton>
-      <NButton type="primary" :loading="busy" :disabled="!changed.length" @click="save">{{ first ? '开始识别' : '保存' }}</NButton>
-    </div>
-  </div>
+            <input type="checkbox" class="box" :checked="chosen.has(a.id)" :aria-label="a.name" @change="toggle(a.id)" />
+          </label>
+        </li>
+      </ul>
+      <p v-if="!shown.length" class="muted">没有符合条件的相册。</p>
+    </template>
+    <ActionBar v-if="ready && (first || changed.length)" :label="first ? `已选 ${chosen.size} 个相册` : `改动了 ${changed.length} 个相册，还没有保存`">
+      <button v-if="!first" type="button" class="ef-btn" :disabled="busy" @click="reset">放弃</button>
+      <button type="button" class="ef-btn go" :disabled="!changed.length" :aria-busy="busy || undefined" @click="save">{{ first ? '开始识别' : '保存' }}</button>
+    </ActionBar>
+  </section>
 </template>
 
 <style scoped>
-.search { width: 220px; }
-ul { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
-li { display: flex; align-items: center; gap: 12px; padding: 8px 14px 8px 8px; cursor: pointer; }
-li.on { border-color: var(--accent); }
-.cover { width: 52px; height: 64px; flex: none; border-radius: 6px; overflow: hidden; background: var(--hole); font-size: 10px; }
-.name { font-weight: 600; overflow-wrap: anywhere; }
-.block { display: block; line-height: 1.450; }
-.save { position: sticky; bottom: 16px; z-index: 10; margin-top: 18px; display: flex; align-items: center; gap: 12px; padding: 12px 16px; box-shadow: 0 6px 24px rgb(0 0 0 / .14); }
-@media (max-width: 720px) { .search { width: 100%; } .save { bottom: calc(var(--bar) + 10px + env(safe-area-inset-bottom)); } }
+.ef-head p { max-width: 52rem; }
+.ef-figs { max-width: 40rem; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.7rem 1rem; margin: 1.5rem 0 1rem; }
+.ef-search { flex: 0 1 18rem; }
+ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr)); gap: 0 1.5rem; border-top: 1px solid var(--ef-ink); }
+li { border-bottom: 1px solid var(--ef-rule); }
+label { cursor: pointer; }
+li label { position: relative; display: flex; align-items: center; gap: 0.9rem; min-height: 100%; padding: 0.55rem 0.4rem 0.55rem 0; transition: background-color 0.15s; }
+li label:hover { background: var(--ef-panel); }
+.portrait { flex: none; width: 3.6rem; height: 3.6rem; }
+.text { flex: 1; display: grid; min-width: 0; }
+.text b { font-size: 1rem; line-height: 1.35; overflow-wrap: anywhere; }
+.text .ef-field { font-size: 0.78rem; }
+/* 没有勾选的相册变淡，一眼看得出 */
+.off .portrait { filter: grayscale(1) opacity(0.45); }
+.off b { color: var(--ef-ink-2); font-weight: 500; }
+.box { appearance: none; flex: none; position: relative; width: 1.5rem; height: 1.5rem; margin: 0; border: 1px solid var(--ef-ink-2); background: var(--ef-panel); cursor: pointer; }
+.box:checked { border-color: var(--ef-ink); background: var(--ef-ink); }
+.box:checked::after { content: ''; position: absolute; top: 0.18rem; left: 0.45rem; width: 0.42rem; height: 0.8rem; border: solid var(--ef-panel); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); }
+.box:focus-visible { outline: 2px solid var(--ef-trace); outline-offset: 2px; }
+@media (max-width: 719px) { .ef-search { flex: 1 0 100%; } .tools { margin-block: 1rem 0.8rem; } .ef-figs b { font-size: 1.7rem; } .choices { flex: 1; } }
 </style>

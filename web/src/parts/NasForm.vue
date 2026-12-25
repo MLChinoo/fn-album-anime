@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { NButton, NForm, NFormItem, NInput } from 'naive-ui'
 import { ref } from 'vue'
 import { api } from '../api'
-import { refreshState, store, useRun } from '../store'
+import { refreshState, store, useRun, vFocus } from '../store'
+import Secret from './Secret.vue'
 
 const emit = defineEmits<{ done: [] }>()
 const { run, busy } = useRun()
@@ -41,44 +41,43 @@ const pretty = (s: string) => s.toUpperCase().match(/.{4}/g)!.join(' ')
 </script>
 
 <template>
-  <NForm v-if="step === 'address'" @submit.prevent="probe">
-    <NFormItem label="飞牛地址" :show-feedback="false">
-      <NInput v-model:value="url" placeholder="https://192.168.1.2:5667" :input-props="{ autocomplete: 'url', inputmode: 'url' }" />
-    </NFormItem>
-    <p class="muted small tip">和你在浏览器里打开飞牛时用的地址一样。</p>
-    <NButton type="primary" attr-type="submit" :loading="busy" :disabled="!url.trim()">下一步</NButton>
-  </NForm>
+  <form v-if="step === 'address'" class="ef-form" @submit.prevent="probe">
+    <label class="field">
+      <span>飞牛地址</span><input v-model="url" type="text" placeholder="https://192.168.1.2:5667" autocomplete="url" inputmode="url" autocapitalize="off" spellcheck="false" />
+      <small>和你在浏览器里打开飞牛时用的地址一样。</small>
+    </label>
+    <div class="ef-actions"><button type="submit" class="ef-btn go" :disabled="!url.trim()" :aria-busy="busy || undefined">下一步</button></div>
+  </form>
 
-  <NForm v-else-if="step === 'login'" @submit.prevent="login">
-    <div class="cert small">
-      <div class="row"><strong class="grow">{{ url }}</strong><NButton text type="primary" size="small" @click="step = 'address'">修改</NButton></div>
+  <form v-else-if="step === 'login'" class="ef-form" @submit.prevent="login">
+    <div class="cert">
+      <div class="address"><b>{{ url }}</b><button type="button" class="ef-btn small" @click="step = 'address'">修改</button></div>
       <template v-if="cert">
-        <p v-if="changed" class="bad">证书和上次不同。如果你没有更换过飞牛的证书，请先查明原因，不要继续。</p>
+        <p v-if="changed" class="ef-notice"><span>证书和上次不同。如果你没有更换过飞牛的证书，请先查明原因，不要继续。</span></p>
         <p class="muted">证书指纹（SHA-256）。登录后只信任这张证书：</p>
         <code>{{ pretty(cert) }}</code>
       </template>
-      <p v-else class="bad">这个地址没有加密，密码可能被同一网络里的人看到。建议改用 https 地址。</p>
+      <p v-else class="ef-notice"><span>这个地址没有加密，密码可能被同一网络里的人看到。建议改用 https 地址。</span></p>
     </div>
-    <NFormItem label="飞牛用户名"><NInput v-model:value="user" placeholder="" :input-props="{ autocomplete: 'username' }" /></NFormItem>
-    <NFormItem label="飞牛密码" :show-feedback="false">
-      <NInput v-model:value="password" type="password" show-password-on="click" placeholder="" :input-props="{ autocomplete: 'current-password' }" />
-    </NFormItem>
-    <p class="muted small tip">密码只用于这次登录，不会保存。</p>
-    <NButton type="primary" attr-type="submit" :loading="busy" :disabled="!user || !password">{{ cert ? '信任证书并登录' : '登录' }}</NButton>
-  </NForm>
+    <label class="field"><span>飞牛用户名</span><input v-model="user" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" /></label>
+    <Secret v-model="password" label="飞牛密码" autocomplete="current-password"><small>密码只用于这次登录，不会保存。</small></Secret>
+    <div class="ef-actions"><button type="submit" class="ef-btn go" :disabled="!user || !password" :aria-busy="busy || undefined">{{ cert ? '信任证书并登录' : '登录' }}</button></div>
+  </form>
 
-  <NForm v-else @submit.prevent="verify">
-    <NFormItem label="两步验证码"><NInput v-model:value="code" placeholder="" autofocus :input-props="{ autocomplete: 'one-time-code', inputmode: 'numeric' }" /></NFormItem>
-    <div class="row">
-      <NButton type="primary" attr-type="submit" :loading="busy" :disabled="!code.trim()">验证</NButton>
-      <NButton quaternary @click="step = 'login'">返回</NButton>
+  <form v-else class="ef-form" @submit.prevent="verify">
+    <label class="field"><span>两步验证码</span><input v-model="code" v-focus type="text" autocomplete="one-time-code" inputmode="numeric" /></label>
+    <div class="ef-actions">
+      <button type="button" class="ef-btn" @click="step = 'login'">返回</button>
+      <button type="submit" class="ef-btn go" :disabled="!code.trim()" :aria-busy="busy || undefined">验证</button>
     </div>
-  </NForm>
+  </form>
 </template>
 
 <style scoped>
-.tip { margin: 6px 0 16px; }
-.cert { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 16px; display: grid; gap: 4px; }
-.cert code { font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
-.cert strong { overflow-wrap: anywhere; }
+form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.cert { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.4rem; padding-block: 0.8rem; border-block: 1px solid var(--ef-rule); font-size: 0.85rem; }
+.address { display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-size: 1rem; }
+.address b { min-width: 0; overflow-wrap: anywhere; }
+code { font-size: 0.78rem; line-height: 1.7; overflow-wrap: anywhere; }
+.ef-notice span { min-width: 0; }
 </style>

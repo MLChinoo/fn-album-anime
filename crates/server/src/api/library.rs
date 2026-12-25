@@ -8,9 +8,9 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{ApiError, Reply, Shared, bad, ok};
 use crate::app::App;
@@ -23,18 +23,32 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/photos/{id}/{size}", get(photo_image))
 }
 
+/// 只画了一个人物的动漫图，看得出是谁
+const CLEAR: &str = "ifnull(p.scan='done' AND p.anime>=0.5 AND p.people=1, 0)";
+
+/// 照片里最大的人物，网页用来裁出头像。位置以缩略图的像素计
+fn person(c: &Connection, photo: i64) -> anyhow::Result<Option<Value>> {
+    let found: Option<(String, f64)> = c.prepare_cached("SELECT bbox, area FROM people WHERE photo_id=? ORDER BY area DESC LIMIT 1")?
+        .query_row([photo], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    found.map(|(bbox, area)| Ok(json!({"bbox": serde_json::from_str::<Value>(&bbox)?, "area": area}))).transpose()
+}
+
 async fn albums(State(app): Shared) -> Reply {
     let list = app.db.call(|c| {
         let s = Settings::load(c)?;
-        Ok(c.prepare(&format!("SELECT a.id, a.name, a.photo_count, a.enabled,
-                (SELECT count(*) FROM {IN_ALBUM} WHERE m.album_id=a.id AND p.gone=0 AND p.scan='done' AND p.anime>=0.5 AND p.people=1),
-                (SELECT m.photo_id FROM {IN_ALBUM} WHERE m.album_id=a.id AND p.gone=0 ORDER BY p.taken DESC LIMIT 1)
+        let mut list = c.prepare(&format!("SELECT a.id, a.name, a.photo_count, a.enabled,
+                (SELECT count(*) FROM {IN_ALBUM} WHERE m.album_id=a.id AND p.gone=0 AND {CLEAR}),
+                (SELECT m.photo_id FROM {IN_ALBUM} WHERE m.album_id=a.id AND p.gone=0 ORDER BY {CLEAR} DESC, p.taken DESC LIMIT 1)
             FROM albums a WHERE a.gone=0 ORDER BY a.photo_count DESC, a.name"))?
             .query_map([], |r| {
                 let (count, refs): (i64, i64) = (r.get(2)?, r.get(4)?);
                 Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "photo_count": count, "enabled": r.get::<_, bool>(3)?,
                     "references": refs.min(s.references.into()), "small": count < s.small_album.into(), "cover": r.get::<_, Option<i64>>(5)?}))
-            })?.collect::<Result<Vec<_>, _>>()?)
+            })?.collect::<Result<Vec<_>, _>>()?;
+        for a in &mut list {
+            a["person"] = json!(a["cover"].as_i64().map(|id| person(c, id)).transpose()?.flatten());
+        }
+        Ok(list)
     }).await?;
     Ok(Json(json!(list)))
 }

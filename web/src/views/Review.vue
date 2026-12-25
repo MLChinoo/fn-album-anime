@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import type { Why } from '../api'
 import GroupReview from '../parts/GroupReview.vue'
 import SingleReview from '../parts/SingleReview.vue'
 import Tabs from '../parts/Tabs.vue'
-import type { Why } from '../api'
 import { num, store } from '../store'
 
 type Tab = 'high' | 'maybe' | 'unknown' | 'ignored'
@@ -31,22 +31,13 @@ const stop = watch(() => store.summary, (s) => {
 
 <template>
   <Tabs v-model="tab" label="审核分类" :tabs="tabs" :count="(t) => store.summary?.[t] ?? 0" />
-  <div v-if="tab === 'unknown' && (shown.length > 2 || why)" class="reasons" role="group" aria-label="没认出来的原因">
-    <button v-for="r in shown" :key="r.id" class="plain small" :aria-pressed="why === r.id" @click="why = r.id">{{ r.name }} <span class="num">{{ num(amount(r.id)) }}</span></button>
+  <div v-if="tab === 'unknown' && (shown.length > 2 || why)" class="choices reasons" role="radiogroup" aria-label="没认出来的原因">
+    <label v-for="r in shown" :key="r.id"><input v-model="why" type="radio" name="why" :value="r.id" />{{ r.name }}<span class="num">{{ num(amount(r.id)) }}</span></label>
   </div>
-  <GroupReview v-if="tab === 'high'" />
+  <GroupReview v-if="tab === 'high'" @go="tab = $event" />
   <SingleReview v-else :key="tab === 'unknown' ? `unknown ${why}` : tab" :tier="tab" :why="tab === 'unknown' ? why : ''" />
 </template>
 
 <style scoped>
-.reasons { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 20px 10px; }
-.reasons button { padding: 3px 11px; border: 1px solid var(--line); border-radius: 14px; white-space: nowrap; }
-.reasons button:hover { border-color: var(--accent); }
-.reasons [aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-@media (max-width: 720px) { .reasons { padding: 0 14px 8px; } }
-</style>
-
-<style>
-/* 多了一行筛选，逐张处理时仍刚好占满一屏 */
-@media (min-width: 821px) { .tabs ~ .reasons ~ .single { height: calc(100dvh - var(--bar) - 98px); } }
+.reasons { padding: 0.7rem var(--ef-pad) 0; }
 </style>

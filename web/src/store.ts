@@ -1,6 +1,5 @@
-import { useMessage, type MessageReactive } from 'naive-ui'
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
-import { api, ApiError, whenUnauthorized, type State, type Summary, type Tasks } from './api'
+import { onMounted, onUnmounted, reactive, ref, shallowReactive, shallowRef, type Directive } from 'vue'
+import { api, ApiError, whenUnauthorized, type Album, type State, type Summary, type Tasks } from './api'
 
 export const store = reactive({
   state: null as State | null,
@@ -24,6 +23,9 @@ whenUnauthorized(() => void refreshState())
 
 export async function refreshSummary() { store.summary = await api<Summary>('GET', '/review') }
 export async function refreshTasks() { store.tasks = await api<Tasks>('GET', '/tasks') }
+/** 全部相册：名字、封面和头像都取自这里 */
+export const albums = shallowRef<Album[]>([])
+export async function refreshAlbums() { albums.value = await api<Album[]>('GET', '/albums') }
 
 /** 立即执行一次，之后每隔一段时间重复；页面不可见时暂停，离开时停止。 */
 export function usePoll(f: () => Promise<unknown>, seconds: number) {
@@ -41,22 +43,37 @@ export function usePoll(f: () => Promise<unknown>, seconds: number) {
   return run
 }
 
+// ---- 提示 ----
+
+export interface Notice { id: number; kind: 'done' | 'warn' | 'error'; text: string }
+export const notices = ref<Notice[]>([])
+/** 提示显示在哪里：开着弹窗时，只有弹窗里的东西看得到、点得到 */
+export const hosts = shallowReactive<Element[]>([])
+let serial = 0
+/** 显示一条提示，过几秒自动收起。返回的函数用来提前收起 */
+export function notify(text: string, kind: Notice['kind'] = 'done') {
+  const id = ++serial
+  const hide = () => { notices.value = notices.value.filter((n) => n.id !== id) }
+  notices.value.push({ id, kind, text })
+  setTimeout(hide, kind === 'error' ? 6000 : 3000)
+  return hide
+}
+export const complain = (e: unknown) => notify(e instanceof Error ? e.message : String(e), 'error')
+
 /** 执行用户操作：防止重复点击，出错时提示。失败返回 undefined。 */
 export function useRun() {
-  const message = useMessage()
   const busy = ref(false)
-  let failure: MessageReactive | undefined
+  let retract = () => {}
   async function run<T>(f: () => Promise<T>, success?: string): Promise<T | undefined> {
     if (busy.value) return
     busy.value = true
-    failure?.destroy() // 重试时收起上一次的错误
-    failure = undefined
+    retract() // 重试时收起上一次的错误
     try {
       const r = await f()
-      if (success) message.success(success)
+      if (success) notify(success)
       return r
     } catch (e) {
-      failure = message.error(e instanceof Error ? e.message : String(e), { duration: 6000, closable: true })
+      retract = complain(e)
     } finally {
       busy.value = false
     }
@@ -64,14 +81,33 @@ export function useRun() {
   return { run, busy }
 }
 
+// ---- 窗口和键盘 ----
+
+const narrow = matchMedia('(max-width: 719px)')
+/** 窄屏，排成手机的样子 */
+export const phone = ref(narrow.matches)
+narrow.addEventListener('change', () => { phone.value = narrow.matches })
+
 /** 正在输入或用了组合键，快捷键不应打断 */
 const typing = (e: KeyboardEvent) => e.ctrlKey || e.metaKey || e.altKey || e.isComposing
-  || (e.target instanceof HTMLElement && !!e.target.closest('input, textarea, [contenteditable], .n-base-selection'))
+  || (e.target instanceof HTMLElement && !!e.target.closest('input:not([type="checkbox"]), textarea, select, [contenteditable]'))
 /** 快捷键，组件显示期间有效 */
 export function useKeys(f: (e: KeyboardEvent) => void) {
   const key = (e: KeyboardEvent) => { if (!typing(e)) f(e) }
   onMounted(() => addEventListener('keydown', key))
   onUnmounted(() => removeEventListener('keydown', key))
+}
+/** 出现时就能直接输入。网页打开以后才出现的输入框，浏览器不理会 autofocus */
+export const vFocus: Directive<HTMLElement, boolean | undefined> = { mounted: (el, { value }) => { if (value !== false) el.focus() } }
+/** 用方向键在排成网格的按钮之间移动 */
+export function moveFocus(e: KeyboardEvent, all: HTMLElement[]) {
+  if (!e.key.startsWith('Arrow') || !all.length) return
+  const at = all.indexOf(document.activeElement as HTMLElement)
+  const top = all[0].getBoundingClientRect().top
+  const columns = all.filter((t) => t.getBoundingClientRect().top === top).length
+  const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[e.key]!
+  e.preventDefault()
+  all[at < 0 ? 0 : Math.min(Math.max(at + step, 0), all.length - 1)].focus()
 }
 
 // ---- 撤销 ----
@@ -107,6 +143,8 @@ export const time = (s: number) => new Date(s * 1000).toLocaleString('zh-CN', { 
 /** 飞牛给的拍摄时间形如 2026:12:13 19:43:04 */
 export const taken = (s: string) => s.slice(0, 16).replace(/^(\d+):(\d+):/, '$1-$2-')
 export const num = (n: number) => n.toLocaleString('zh-CN')
+/** 编号至少两位，如 07 */
+export const pad = (n: number) => String(n).padStart(2, '0')
 
 /** 还要多久，如“约 27 分钟”；速度未知时为空 */
 export function eta(photos: number, secondsEach: number) {

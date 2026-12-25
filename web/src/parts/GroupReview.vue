@@ -1,36 +1,50 @@
 <script setup lang="ts">
-import { NButton, NSelect, NSpin } from 'naive-ui'
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api, type GroupPhoto } from '../api'
-import { num, offerUndo, phaseText, refreshSummary, store, useKeys, useRun } from '../store'
+import { albums, moveFocus, num, offerUndo, refreshAlbums, refreshSummary, store, useKeys, useRun } from '../store'
+import ActionBar from './ActionBar.vue'
+import Blank from './Blank.vue'
+import Closing from './Closing.vue'
+import GroupStage from './GroupStage.vue'
 import Lightbox from './Lightbox.vue'
-import PhotoTile from './PhotoTile.vue'
+import Overview from './Overview.vue'
+import Portrait from './Portrait.vue'
+import Roster from './Roster.vue'
 
+const emit = defineEmits<{ go: [tab: 'maybe' | 'unknown'] }>()
 const BATCH = 60
 const groups = computed(() => store.summary?.groups ?? [])
 const album = ref<number | null>(null)
 const group = computed(() => groups.value.find((g) => g.album_id === album.value))
+const place = computed(() => groups.value.findIndex((g) => g.album_id === album.value))
 const photos = ref<GroupPhoto[]>([])
 const loading = ref(false)
 const moved = reactive(new Set<number>())
 const zoom = ref<number | null>(null)
-const wall = ref<HTMLElement>()
+const choosing = ref(false)
+const page = ref<HTMLElement>()
 const { run, busy } = useRun()
 const { run: load } = useRun()
 const accepted = computed(() => photos.value.length - moved.size)
+/** 这次打开页面后处理了多少张 */
+const done = ref(0)
+const albumOf = (id: number) => albums.value.find((a) => a.id === id)
+onMounted(() => refreshAlbums().catch(() => {})) // 只用来显示头像
 
-let wanted = 0
+/** 每打开一批照片加一，用来判断读到的是不是最新的，也让画面切换一次 */
+const round = ref(0)
+let settled = 0
 async function open(id: number) {
-  const ticket = ++wanted
+  const ticket = ++round.value
   album.value = id
   photos.value = []
   moved.clear()
   loading.value = true
   try {
     const list = await api<GroupPhoto[]>('GET', `/review/group/${id}?limit=${BATCH}`)
-    if (ticket === wanted) photos.value = list
+    if (ticket === round.value) photos.value = list
   } finally {
-    if (ticket === wanted) loading.value = false
+    if (ticket === round.value) loading.value = false
   }
 }
 const show = (id: number) => load(() => open(id))
@@ -43,127 +57,117 @@ watch(groups, (now, before) => {
   if (next) void show(next.album_id)
   else album.value = null
 }, { immediate: true })
+// 名单很长时，让当前角色始终露在外面
+watch(album, () => page.value?.querySelector('.mate[aria-current]')?.scrollIntoView({ block: 'nearest' }), { flush: 'post' })
 
 const toggle = (id: number) => { if (!moved.delete(id)) moved.add(id) }
 
 const confirm = () => run(async () => {
   const g = group.value
-  if (!g || !photos.value.length) return
+  // 刚换到下一个角色时先不接受提交，免得连点两下把没看过的也提交了
+  if (!g || !photos.value.length || performance.now() < settled) return
   const accept = photos.value.filter((p) => !moved.has(p.id)).map((p) => p.id)
   const r = await api<{ batch: number; accepted: number; held: number; undo_seconds: number }>('POST', `/review/group/${g.album_id}`, { accept, hold: [...moved] })
   const text = [r.accepted && `${r.accepted} 张将加入「${g.name}」`, r.held && `${r.held} 张已移到待确认`].filter(Boolean).join('，') || '这些照片已经处理过了'
-  offerUndo(r.batch, text, r.undo_seconds, () => void show(g.album_id))
-  photos.value = []
-  moved.clear()
+  done.value += r.accepted + r.held
+  offerUndo(r.batch, text, r.undo_seconds, () => { done.value -= r.accepted + r.held; void show(g.album_id) })
   const at = groups.value.findIndex((x) => x.album_id === g.album_id)
   await refreshSummary()
   const left = groups.value
   const next = left.find((x) => x.album_id === g.album_id) ?? left[Math.min(at, left.length - 1)]
   if (next) await open(next.album_id)
-  else album.value = null
+  else [album.value, photos.value] = [null, []]
+  settled = performance.now() + 700
   scrollTo({ top: 0 })
 })
 
 const zoomed = computed(() => photos.value.findIndex((p) => p.id === zoom.value))
-async function closeZoom() {
-  const at = zoomed.value
-  zoom.value = null
-  await nextTick()
-  tiles()[at]?.focus()
-}
+let last = 0 // 收起大图后，焦点回到刚看的那张
+watch(zoomed, (at) => { if (at >= 0) last = at })
 
 // ---- 键盘 ----
-const tiles = () => [...(wall.value?.querySelectorAll<HTMLElement>('.pick') ?? [])]
+const tiles = () => [...(page.value?.querySelectorAll<HTMLElement>('.stage:not(.shutter-leave-active) .pick') ?? [])]
 useKeys((e) => {
-  if (zoom.value !== null) return
+  if (zoom.value !== null || choosing.value) return
   if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); void confirm(); return }
   const step = { j: 1, k: -1 }[e.key.toLowerCase()]
   if (step) {
-    const next = groups.value[groups.value.findIndex((g) => g.album_id === album.value) + step]
+    const next = groups.value[place.value + step]
     if (next) void show(next.album_id)
     return
   }
   const all = tiles()
   const at = all.indexOf(document.activeElement as HTMLElement)
   if (e.key.toLowerCase() === 'f' && at >= 0) { zoom.value = photos.value[at].id; return }
-  if (!e.key.startsWith('Arrow') || !all.length) return
-  const columns = all.filter((t) => t.getBoundingClientRect().top === all[0].getBoundingClientRect().top).length
-  const move = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[e.key]!
-  e.preventDefault()
-  all[at < 0 ? 0 : Math.min(Math.max(at + move, 0), all.length - 1)].focus()
+  moveFocus(e, all)
 })
 
-const options = computed(() => groups.value.map((g) => ({ value: g.album_id, label: `${g.name}（${g.count}）` })))
+const choices = computed(() => groups.value.map((g) => ({ id: g.album_id, name: g.name, note: `${num(g.count)} 张`, album: albumOf(g.album_id) })))
 </script>
 
 <template>
-  <div v-if="!store.summary" class="empty"><NSpin /></div>
-  <div v-else-if="!groups.length && !photos.length" class="empty">
-    <h2>暂时没有高把握的照片</h2>
-    <p class="muted">{{ store.summary.maybe ? `还有 ${num(store.summary.maybe)} 张待确认。` : phaseText(store.tasks) + '。' }}</p>
-  </div>
-  <div v-else class="split">
-    <aside aria-label="角色">
-      <button v-for="g in groups" :key="g.album_id" class="plain" :aria-current="g.album_id === album || undefined" @click="show(g.album_id)">
-        <span class="grow cut">{{ g.name }}</span><span class="num muted">{{ num(g.count) }}</span>
-      </button>
-    </aside>
-    <section>
-      <div class="bar pinned">
-        <NSelect class="chooser" :value="album" :options="options" filterable @update:value="show" />
-        <h1 class="title">{{ group?.name }}</h1>
-        <p class="muted small grow note">
-          <template v-if="photos.length">
-            {{ group && group.count > photos.length ? `共 ${num(group.count)} 张，先显示最像的 ${photos.length} 张。` : '' }}拿不准或认错的，点一下移到待确认。
-          </template>
-        </p>
-        <NButton type="primary" class="go" :disabled="!photos.length" :loading="busy" @click="confirm">
-          {{ !moved.size ? `加入 ${accepted} 张` : accepted ? `加入 ${accepted} 张，移走 ${moved.size} 张` : `${moved.size} 张移到待确认` }}
-        </NButton>
+  <Blank v-if="!store.summary" wait title="正在读取" en="Loading" />
+  <Overview v-else-if="!groups.length" @go="emit('go', $event)" />
+  <div v-else ref="page" class="split">
+    <aside class="crew ef-panel cut-br" aria-label="角色">
+      <div class="total"><span class="ef-pair"><span class="ef-eyebrow slash">Characters</span><span>角色</span></span><b>{{ groups.length }}</b></div>
+      <div class="mates">
+        <button v-for="(g, i) in groups" :key="g.album_id" type="button" class="mate ef-in-come" :style="{ '--i': Math.min(i, 12) }" :aria-current="g.album_id === album || undefined" @click="show(g.album_id)">
+          <Portrait :album="albumOf(g.album_id)" /><span class="name">{{ g.name }}</span><span class="many">{{ num(g.count) }}</span>
+        </button>
       </div>
-      <div v-if="loading" class="empty"><NSpin /></div>
-      <ul v-else ref="wall" class="wall">
-        <li v-for="p in photos" :key="p.id">
-          <PhotoTile :id="p.id" :label="`${p.name}，${moved.has(p.id) ? '将移到待确认' : '将加入'}`" :pressed="!moved.has(p.id)" :mark="moved.has(p.id) ? '移到待确认' : ''"
-            :zoom-label="`放大 ${p.name}`" :zoom-tabindex="-1" @toggle="toggle(p.id)" @zoom="zoom = p.id">
-            <span v-if="p.others" class="others small cut" :title="`同一张图还有：${p.others}`">还有 {{ p.others }}</span>
-          </PhotoTile>
-        </li>
-      </ul>
-      <p v-if="photos.length" class="keys muted small help">
-        <kbd>方向键</kbd> 移动　<kbd>空格</kbd> 移到待确认 / 恢复　<kbd>F</kbd> 放大　<kbd>J</kbd> <kbd>K</kbd> 换角色　<kbd>Shift</kbd> <kbd>Enter</kbd> 提交
-      </p>
-    </section>
+      <div class="ef-progress"><span class="ef-field">已处理</span><span class="ef-field">{{ num(done) }} / {{ num(done + store.summary.high) }}</span><i :style="{ '--p': done / (done + store.summary.high) }" /></div>
+    </aside>
+    <div class="stages">
+      <Transition name="shutter">
+        <GroupStage v-if="group" :key="round" :group="group" :album="albumOf(group.album_id)" :photos="photos" :moved="moved" :loading="loading" :place="place + 1" :of="groups.length"
+          @toggle="toggle" @zoom="zoom = $event" @choose="choosing = true" />
+      </Transition>
+    </div>
   </div>
-  <Lightbox v-if="zoomed >= 0" :id="photos[zoomed].id" :name="photos[zoomed].name" :taken="photos[zoomed].taken" :first="zoomed === 0"
-    :last="zoomed === photos.length - 1" @close="closeZoom" @move="zoom = photos[zoomed + $event].id" @toggle="toggle(photos[zoomed].id)">
-    <!-- 大图的背景总是深色，默认的深色字看不清 -->
-    <NButton size="small" v-bind="moved.has(photos[zoomed].id) ? { type: 'primary' } : { ghost: true, color: '#f1f3f7' }" @click="toggle(photos[zoomed].id)">
-      {{ moved.has(photos[zoomed].id) ? '恢复' : '移到待确认' }}
-    </NButton>
-  </Lightbox>
+
+  <ActionBar v-if="groups.length">
+    <template #hint>
+      <span><kbd>方向键</kbd>移动</span><span><kbd>空格</kbd>移到待确认 / 恢复</span><span><kbd>F</kbd>放大</span><span><kbd>J</kbd><kbd>K</kbd>换角色</span><span><kbd>Shift</kbd><kbd>Enter</kbd>提交</span>
+    </template>
+    <button type="button" class="ef-btn go" :disabled="!photos.length" :aria-busy="busy || undefined" @click="confirm">
+      {{ !moved.size ? `加入 ${accepted} 张` : accepted ? `加入 ${accepted} 张，移走 ${moved.size} 张` : `${moved.size} 张移到待确认` }}
+    </button>
+  </ActionBar>
+
+  <Closing><Lightbox v-if="group && zoomed >= 0" :photo="photos[zoomed]" :name="group.name" :at="zoomed + 1" :of="photos.length" :moved="moved.has(photos[zoomed].id)" :after="() => tiles()[last]?.focus()"
+    @close="zoom = null" @move="zoom = photos[zoomed + $event].id" @toggle="toggle(photos[zoomed].id)" /></Closing>
+  <Closing><Roster v-if="choosing" title="选择角色" :choices="choices" :chosen="album === null ? [] : [album]" @close="choosing = false" @pick="choosing = false; show($event)" /></Closing>
 </template>
 
 <style scoped>
-.split { display: grid; grid-template-columns: 210px minmax(0, 1fr); align-items: start; }
-aside { position: sticky; top: var(--bar); max-height: calc(100dvh - var(--bar)); overflow-y: auto; padding: 0 8px 80px 12px; display: grid; gap: 1px; }
-aside button { display: flex; gap: 8px; padding: 6px 10px; border-radius: 7px; }
-aside button:hover { background: var(--hole); }
-aside [aria-current] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-section { padding: 0 20px 90px 8px; }
-.bar { display: flex; align-items: center; gap: 14px; padding: 10px 0; }
-.title { white-space: nowrap; }
-.chooser { display: none; }
-.wall { margin-top: 4px; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
-.others { position: absolute; inset: auto 0 0; padding: 10px 42px 10px 8px; color: #fff; background: rgb(14 16 19 / .66); pointer-events: none; }
-.help { margin-top: 18px; }
-@media (max-width: 720px) {
-  .split { display: block; }
-  aside, .title { display: none; }
-  .chooser { display: block; flex: 1; }
-  section { padding: 0 14px 24px; }
-  .bar { flex-wrap: wrap; gap: 8px 10px; }
-  .note { flex-basis: 100%; order: 3; }
-  .wall { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
+.split { display: grid; grid-template-columns: 15.5rem minmax(0, 1fr); gap: 2.25rem; align-items: start; padding: 1rem var(--ef-pad) 2.5rem; }
+.crew { position: sticky; top: 4.75rem; display: flex; flex-direction: column; max-height: calc(100dvh - 13.5rem); }
+.total { display: flex; align-items: end; justify-content: space-between; padding-bottom: 0.7rem; border-bottom: 1px solid var(--ef-ink); }
+.total b { font-stretch: var(--ef-wide); font-size: 1.5rem; font-weight: 800; line-height: 1; }
+.mates { min-height: 0; margin: 0 -0.55rem; overflow: hidden auto; scrollbar-width: thin; }
+.mate { position: relative; display: grid; grid-template-columns: 2.6rem minmax(0, 1fr) auto; gap: 0.75rem; align-items: center; width: 100%; padding: 0.4rem 1rem 0.4rem 0.55rem; border-bottom: 1px solid var(--ef-rule); transition: background-color 0.15s; }
+.mate::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--ef-trace); transform: scaleY(0); transform-origin: top; transition: transform 0.2s var(--ef-snap); }
+.mate:not([aria-current]):is(:hover, :focus-visible) { background: var(--ef-paper); }
+.mate:not([aria-current]):is(:hover, :focus-visible)::before { transform: none; }
+.mate:focus-visible { outline-offset: -2px; }
+.mate[aria-current] { background: linear-gradient(-45deg, transparent calc(var(--ef-cut) + 1.5px), var(--ef-signal) calc(var(--ef-cut) + 2px)); background-clip: padding-box; border-color: transparent; color: var(--ef-on-signal); }
+.portrait { height: 2.6rem; }
+.name { display: -webkit-box; overflow: hidden; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.many { font-stretch: var(--ef-wide); font-weight: 700; font-variant-numeric: tabular-nums; }
+.ef-progress { margin-top: 1.1rem; padding-right: 0.6rem; }
+.stages { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.stages > * { grid-area: 1 / 1; }
+/* 换角色：新的一屏斜着推进来，旧的沿同一条斜边退场 */
+.shutter-enter-active { animation: ef-shutter 360ms var(--ef-mech) backwards; }
+.shutter-leave-active { pointer-events: none; animation: shutter-out 360ms var(--ef-mech) both; }
+@keyframes shutter-out {
+  from { clip-path: polygon(0 0, 114% 0, 114% 100%, -14% 100%); }
+  to { clip-path: polygon(114% 0, 114% 0, 114% 100%, 100% 100%); }
+}
+@media (max-width: 960px) { .split { grid-template-columns: 12.5rem minmax(0, 1fr); gap: 1.5rem; } }
+@media (max-width: 719px) {
+  .split { display: block; padding-block: 0.9rem 1.5rem; }
+  .crew { display: none; }
 }
 </style>

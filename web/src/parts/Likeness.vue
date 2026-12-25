@@ -16,10 +16,10 @@ const text = computed(() => {
 </script>
 
 <template>
-  <p class="small num like" :class="{ best: !photo.match }">{{ text }}</p>
+  <p class="like"><b v-if="!photo.match">{{ text }}</b><template v-else>{{ text }}</template></p>
 </template>
 
 <style scoped>
-.like { font-weight: 600; }
-.best { color: var(--accent); }
+.like { color: var(--ef-ink); font-weight: 700; font-variant-numeric: tabular-nums; }
+b { padding: 0.1em 0.45em; background: var(--ef-ink); color: var(--ef-panel); }
 </style>

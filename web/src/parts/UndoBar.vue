@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { NButton, useMessage } from 'naive-ui'
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api'
-import { refreshSummary, undos, useKeys, useRun } from '../store'
+import { notify, refreshSummary, undos, useKeys, useRun } from '../store'
 
 const now = ref(Date.now())
 const timer = setInterval(() => {
@@ -11,9 +10,9 @@ const timer = setInterval(() => {
 }, 500)
 onUnmounted(() => clearInterval(timer))
 const last = computed(() => undos.value.at(-1))
+watch(last, () => { now.value = Date.now() })
 const left = computed(() => (last.value ? Math.ceil((last.value.until - now.value) / 1000) : 0))
 const { run, busy } = useRun()
-const message = useMessage()
 
 function undo() {
   const u = last.value
@@ -22,7 +21,7 @@ function undo() {
     const r = typeof u.undo === 'function' ? (await u.undo(), { undone: 1, already_written: 0 })
       : await api<{ undone: number; already_written: number }>('POST', '/review/undo', { batch: u.undo })
     undos.value = undos.value.filter((x) => x !== u)
-    if (r.already_written) message.warning(`${r.already_written} 张已经写入或移走，无法撤销`)
+    if (r.already_written) notify(`${r.already_written} 张已经写入或移走，无法撤销`, 'warn')
     if (r.undone) u.restore()
     await refreshSummary()
   })
@@ -31,25 +30,18 @@ useKeys((e) => { if (e.key.toLowerCase() === 'z') undo() })
 </script>
 
 <template>
-  <!-- 放在最外层，全屏对比时也能用 -->
-  <Teleport to="body">
-    <div v-if="last" class="undo" role="status">
-      <span class="grow">{{ last.text }}</span>
-      <NButton size="small" type="primary" :loading="busy" @click="undo">撤销<span class="num">（{{ left }}）</span></NButton>
-      <kbd class="keys">Z</kbd>
+  <Transition name="wipe">
+    <div v-if="last" :key="last.until" class="ef-toast undo" role="status">
+      <span>{{ last.text }}</span>
+      <button type="button" class="ef-btn small" :aria-busy="busy || undefined" @click="undo">撤销<span class="num">{{ left }} 秒</span><kbd class="keys">Z</kbd></button>
     </div>
-  </Teleport>
+  </Transition>
 </template>
 
 <style scoped>
-.undo {
-  position: fixed; z-index: 40; left: 20px; bottom: 20px; width: max-content; max-width: min(420px, calc(100vw - 28px));
-  display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 10px;
-  background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 24px rgb(0 0 0 / .18);
-}
-/* 全屏对比时放在标题栏中间，避免挡住按钮 */
-:global(body:has(> .compare) > .undo) { left: 50%; bottom: auto; top: 6px; padding: 5px 12px; transform: translateX(-50%); box-shadow: none; }
-/* 手机上盖住标题栏，避免挡住底部的操作按钮 */
-@media (max-width: 720px) { .undo { inset: 0 0 auto; width: auto; max-width: none; height: var(--bar); border-radius: 0; border-width: 0 0 1px; box-shadow: none; }
-  :global(body:has(> .compare) > .undo) { left: 0; top: var(--bar); transform: none; } }
+.undo { display: flex; align-items: center; justify-content: space-between; gap: 1.25rem; min-width: min(22rem, 100%); overflow-wrap: anywhere; }
+.undo .ef-btn { --fill: #ededed; flex: none; color: #161616; }
+.undo .num { font-weight: 500; }
+.wipe-enter-active { animation: ef-wipe-in 280ms var(--ef-mech) both; }
+.wipe-leave-active { display: none; }
 </style>

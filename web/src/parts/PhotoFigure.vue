@@ -10,25 +10,27 @@ const loaded = (e: Event) => { const i = e.target as HTMLImageElement; size.valu
 </script>
 
 <template>
-  <figure>
-    <p v-if="broken" class="broken muted">缩略图读取失败</p>
+  <figure :class="{ broken }">
+    <p v-if="broken">缩略图读取失败</p>
     <img v-else :src="image(photo.id, 'm')" :alt="photo.name" @load="loaded" @error="broken = true" />
     <svg v-if="size && (photo.people.length > 1 || photo.why === 'small')" :viewBox="`0 0 ${size[0]} ${size[1]}`" aria-hidden="true">
       <g v-for="(p, i) in photo.people" :key="i">
-        <rect :x="p.bbox.x0" :y="p.bbox.y0" :width="p.bbox.x1 - p.bbox.x0" :height="p.bbox.y1 - p.bbox.y0" />
-        <circle :cx="p.bbox.x0 + size[1] * .024" :cy="p.bbox.y0 + size[1] * .024" :r="size[1] * .02" />
-        <text :x="p.bbox.x0 + size[1] * .024" :y="p.bbox.y0 + size[1] * .024" :font-size="size[1] * .026">{{ i + 1 }}</text>
+        <rect class="line" :x="p.bbox.x0" :y="p.bbox.y0" :width="p.bbox.x1 - p.bbox.x0" :height="p.bbox.y1 - p.bbox.y0" />
+        <rect class="line thin" :x="p.bbox.x0" :y="p.bbox.y0" :width="p.bbox.x1 - p.bbox.x0" :height="p.bbox.y1 - p.bbox.y0" />
+        <rect class="no" :x="p.bbox.x0" :y="p.bbox.y0" :width="size[1] * .045" :height="size[1] * .045" />
+        <text :x="p.bbox.x0 + size[1] * .0225" :y="p.bbox.y0 + size[1] * .0235" :font-size="size[1] * .032">{{ i + 1 }}</text>
       </g>
     </svg>
   </figure>
 </template>
 
 <style scoped>
-figure { margin: 0; position: relative; min-height: 0; border-radius: 10px; overflow: hidden; background: var(--hole); }
+figure { position: relative; min-height: 0; overflow: hidden; background: var(--ef-chip); }
 img, svg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.broken { position: absolute; inset: 0; display: grid; place-items: center; }
-rect { fill: none; stroke: #fff; stroke-width: 2; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1px #000); }
-circle { fill: #14161b; stroke: #fff; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
-text { fill: #fff; font-weight: 600; text-anchor: middle; dominant-baseline: central; }
-@media (max-width: 820px) { figure { height: 46dvh; margin-bottom: 12px; } }
+.broken { display: grid; place-items: center; background: var(--ef-hatch); }
+/* 深线衬在亮线下面，图片深浅都看得清 */
+.line { fill: none; stroke: #161616; stroke-width: 4; vector-effect: non-scaling-stroke; }
+.thin { stroke: #ffffff; stroke-width: 2; }
+.no { fill: #161616; }
+text { fill: #ffffff; font-weight: 700; text-anchor: middle; dominant-baseline: central; }
 </style>

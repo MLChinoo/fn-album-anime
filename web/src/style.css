@@ -1,42 +1,114 @@
-:root {
-  --bg: #f3f4f6; --panel: #fff; --line: #dfe2e8; --text: #1c2230; --muted: #636c7e;
-  --accent: #2f5fd0; --accent-soft: #e6edfb; --bad: #c2383f; --warn-bg: #fff3d6; --warn-text: #6b4a00;
-  --hole: #e4e7ec; /* 图片载入前的底色 */
-  --bar: 52px;
+/* 各页面共用的排版。颜色、切角、字体和动效都取自 kit/endfield.css 的变量 */
+:root { scrollbar-gutter: stable; scroll-padding: 4.75rem 0 7rem; }
+:root:has(dialog[open]) { overflow: hidden; }
+:root:has(dialog.compare[open]) { scrollbar-gutter: auto; }
+:where(h1, h2, h3, p, ul, ol, dl, dd, figure) { margin: 0; padding: 0; }
+:where(ul, ol) { list-style: none; }
+:where(button) { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; }
+.muted { color: var(--ef-ink-2); }
+.small { font-size: 0.85rem; }
+.num { font-stretch: var(--ef-wide); font-variant-numeric: tabular-nums; }
+.link { border-bottom: 2px solid var(--ef-trace); font-weight: 600; }
+.link:hover { background: var(--ef-signal); color: var(--ef-on-signal); }
+.phone { display: none; }
+kbd { padding: 0.05rem 0.45em; border: 1px solid currentColor; font: 600 0.74rem/1.5 var(--ef-font-ui); font-stretch: var(--ef-wide); }
+
+/* 两套主题里都是深色的地方：底部操作条、全屏对比的工具栏 */
+.night {
+  --ef-panel: #222222; --ef-ink: #ededed; --ef-ink-2: #a3a3a3; --ef-rule: #3f3f3f; --ef-chip: #323232; --ef-trace: var(--ef-signal); --ef-danger: #ff8a7a;
+  --ef-hatch: repeating-linear-gradient(-45deg, transparent 0 5px, rgb(237 237 237 / 0.22) 5px 6.5px);
+  background: #161616; color: #ededed; color-scheme: dark;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #14161b; --panel: #1d2027; --line: #31353f; --text: #e6e8ee; --muted: #9aa2b3;
-    --accent: #86a7f7; --accent-soft: #26314d; --bad: #f08a8f; --warn-bg: #3b2f12; --warn-text: #f4d488;
-    --hole: #292d36;
-  }
+.night .ef-btn.go { --fill: var(--ef-signal); --wipe: #ededed; color: var(--ef-on-signal); }
+.ef-btn { justify-content: center; }
+.ef-btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 删除用的红色块：在哪里都是红底白字。深底上的红字要浅一些才看得清，用 --ef-danger */
+:root { --kill: #b3261e; }
+:root[data-theme='dark'], .night { --kill: #c93a2c; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) { --kill: #c93a2c; } }
+.ef-btn.danger { --wipe: var(--kill); }
+.ef-btn.danger:is(:hover, :focus-visible, :active):not(:disabled) { color: #fff; }
+/* 最后一步的删除按钮 */
+.ef-btn.kill { --fill: var(--kill); --wipe: var(--ef-ink); color: #fff; }
+.ef-btn.kill:is(:hover, :focus-visible, :active):not(:disabled) { color: var(--ef-panel); }
+
+/* 整页：标题栏在上，操作条和手机的标签栏在下，都贴着窗口边 */
+#app { display: flex; flex-direction: column; min-height: 100dvh; }
+#app > main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.dock { position: sticky; bottom: 0; z-index: 8; }
+#notices { position: absolute; right: var(--ef-pad); bottom: calc(100% + 1rem); }
+.wide { padding: 1.75rem var(--ef-pad) 3rem; }
+.action { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem 2rem; min-height: 4.5rem; padding: 0.7rem var(--ef-pad); }
+:root[data-theme='dark'] .action { border-top: 1px solid var(--ef-rule); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) .action { border-top: 1px solid var(--ef-rule); } }
+.action p { min-width: 0; color: #b8b8b8; font-size: 0.85rem; }
+.action p.keys { display: flex; flex-wrap: wrap; gap: 0.3rem 1.4rem; }
+.action p.keys kbd { margin-right: 0.45em; border-color: #5c5c5c; color: #ededed; }
+.action .acts { display: flex; flex: none; gap: 0.6rem; min-width: 0; margin-left: auto; }
+.action .ef-btn { padding-block: 0.8rem; }
+.action .ef-btn.go { min-width: 15rem; font-size: 1.05rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+
+/* 照片墙 */
+.ef-bar-title { word-break: keep-all; }
+.ef-bar-title small { color: var(--ef-ink-2); font-size: 0.85rem; font-weight: 400; word-break: normal; }
+.wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(8.25rem, 8.4vw, 14rem), 1fr)); gap: 1rem 0.9rem; }
+.cap { display: flex; gap: 0.6em; padding-top: 0.25rem; overflow: hidden; font-size: 0.75rem; white-space: nowrap; }
+.cap b { color: var(--ef-ink); font-weight: 700; }
+
+/* 几选一：选中的一项是深色块 */
+.choices { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.choices label { position: relative; display: flex; align-items: center; gap: 0.5em; min-height: 2.25rem; padding: 0 0.8rem; border: 1px solid var(--ef-ink-2); font-size: 0.9rem; font-weight: 600; white-space: nowrap; cursor: pointer; transition: background-color 0.15s, color 0.15s; }
+.choices label:hover { border-color: var(--ef-ink); }
+.choices label:has(:checked) { border-color: var(--ef-ink); background: var(--ef-ink); color: var(--ef-panel); }
+.choices label:has(:focus-visible) { outline: 2px solid var(--ef-trace); outline-offset: 2px; }
+.choices input { position: absolute; opacity: 0; pointer-events: none; }
+.choices .num { font-size: 0.8rem; font-weight: 500; }
+
+/* 滑块：深色方块在一条粗线上移动 */
+input[type='range'] { appearance: none; flex: 1; min-width: 0; height: 2rem; margin: 0; background: linear-gradient(90deg, var(--ef-ink) calc(var(--p) * 100%), var(--ef-chip) 0) center / 100% 6px no-repeat; cursor: pointer; }
+input[type='range']::-webkit-slider-thumb { appearance: none; width: 14px; height: 26px; border: 0; background: var(--ef-ink); }
+input[type='range']::-moz-range-thumb { width: 14px; height: 26px; border: 0; border-radius: 0; background: var(--ef-ink); }
+input[type='range']:focus-visible { outline: 2px solid var(--ef-trace); outline-offset: 2px; }
+
+/* 搜索框：焦点框画在整个框外面 */
+.ef .ef-search input:focus-visible { outline: 0; }
+.ef-search:has(:focus-visible) { outline: 2px solid var(--ef-trace); outline-offset: -1px; box-shadow: none; }
+.ef-search input::-webkit-search-cancel-button { appearance: none; width: 0.8rem; height: 0.8rem; background: var(--ef-ink); clip-path: polygon(12% 0, 50% 38%, 88% 0, 100% 12%, 62% 50%, 100% 88%, 88% 100%, 50% 62%, 12% 100%, 0 88%, 38% 50%, 0 12%); cursor: pointer; }
+
+/* 弹窗 */
+.ef-dialog:not(.full) { max-height: calc(100dvh - 2rem); overflow-y: auto; }
+.ef-dialog.full p { margin: 0; }
+.ef-dialog.ask { width: min(28rem, calc(100% - 2 * var(--ef-pad))); }
+.ef-dialog .ef-panel > .ef-actions { margin-top: 1.25rem; }
+
+/* 键盘提示只给有鼠标键盘的设备看；窄窗口里留出地方给照片 */
+@media (hover: none) and (pointer: coarse), (max-width: 719px) { .keys { display: none !important; } }
+/* 触屏：小按钮和滑块放大一些；点过的按钮不留“悬停”的颜色 */
+@media (hover: none) {
+  .ef-btn.small { min-height: 2.5rem; }
+  input[type='range'] { height: 3rem; }
+  input[type='range']::-webkit-slider-thumb { width: 20px; height: 32px; }
+  input[type='range']::-moz-range-thumb { width: 20px; height: 32px; }
+  .ef-btn:hover:not(:disabled, :active, :focus-visible) { color: var(--ef-ink); }
+  .ef-btn.go:hover:not(:disabled, :active, :focus-visible) { color: var(--ef-on-signal); }
+  .ef-btn.danger:hover:not(:disabled, :active, :focus-visible) { color: var(--ef-danger); }
+  .ef-btn.kill:hover:not(:disabled, :active, :focus-visible) { color: #fff; }
+  .ef-btn:hover:not(:disabled, :active, :focus-visible)::before { transform: translateX(-101%); }
 }
-* { box-sizing: border-box; }
-body {
-  margin: 0; background: var(--bg); color: var(--text);
-  font: 14px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+
+@media (max-width: 1180px) { .action p.keys > :nth-child(n + 4) { display: none; } }
+@media (max-width: 719px) {
+  :root { scroll-padding: 1rem 0 11rem; }
+  .desk { display: none !important; }
+  .phone { display: revert; }
+  .wide { padding-block: 1rem 1.5rem; }
+  .action { flex-wrap: wrap; min-height: 0; padding-block: 0.55rem; }
+  .action p { flex: 1 0 100%; }
+  .action .acts { flex: 1; }
+  .action .ef-btn { padding: 0.7rem calc(0.6rem + var(--ef-cut)) 0.7rem 0.8rem; }
+  .action .ef-btn.go { flex: 1; min-width: 0; font-size: 1rem; }
+  .ef-bar-title:has(small)::after { display: none; }
+  #notices { bottom: calc(100% + 0.6rem); }
+  /* 手机上一排 3 张，窄窗口能多放就多放 */
+  .wall { grid-template-columns: repeat(auto-fill, minmax(min(30%, 8.5rem), 1fr)); gap: 0.6rem 0.5rem; }
 }
-h1, h2, h3, p { margin: 0; }
-ul, ol { list-style: none; margin: 0; padding: 0; }
-h1 { font-size: 20px; line-height: 1.35; font-weight: 650; }
-h2 { font-size: 16px; line-height: 1.4; font-weight: 650; }
-button.plain { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-kbd { font: 11px/1 ui-monospace, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 2px 5px; color: var(--muted); }
-.muted { color: var(--muted); }
-.small { font-size: 12.5px; }
-.bad { color: var(--bad); }
-.num { font-variant-numeric: tabular-nums; }
-.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
-.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.grow { flex: 1; min-width: 0; }
-.stack { display: grid; gap: 14px; }
-/* 滚动时停在标题栏下面 */
-.pinned { position: sticky; top: var(--bar); z-index: 10; background: var(--bg); }
-.wide { width: 100%; max-width: 1080px; margin: 0 auto; padding: 24px 20px 40px; }
-.empty { text-align: center; padding: 72px 20px; display: grid; gap: 8px; justify-items: center; }
-/* 键盘提示只给有鼠标键盘的设备看 */
-@media (hover: none) and (pointer: coarse) { .keys { display: none !important; } }
-@media (max-width: 720px) { .wide { padding: 16px 14px 32px; } }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

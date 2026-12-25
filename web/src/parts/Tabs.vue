@@ -7,21 +7,26 @@ const tab = defineModel<T>({ required: true })
 </script>
 
 <template>
-  <div class="tabs" role="tablist" :aria-label="label">
-    <button v-for="t in tabs" :key="t.id" class="plain" role="tab" :aria-selected="tab === t.id" @click="tab = t.id">
-      {{ t.name }} <span class="num muted">{{ num(count(t.id)) }}</span>
-    </button>
-    <span class="muted small hint">{{ tabs.find((t) => t.id === tab)!.hint }}</span>
-    <slot />
+  <div class="tabs">
+    <div class="list" role="tablist" :aria-label="label">
+      <button v-for="t in tabs" :key="t.id" type="button" class="ef-chip" :class="{ 'is-active': tab === t.id }" role="tab" :aria-selected="tab === t.id" @click="tab = t.id">{{ t.name }}<span class="n">{{ num(count(t.id)) }}</span></button>
+    </div>
+    <p class="hint">{{ tabs.find((t) => t.id === tab)!.hint }}</p>
   </div>
 </template>
 
 <style scoped>
-.tabs { display: flex; align-items: center; gap: 6px; padding: 12px 20px; }
-.tabs button { padding: 5px 13px; border-radius: 7px; white-space: nowrap; }
-.tabs button:hover { background: var(--hole); }
-.tabs [aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-.tabs [aria-selected="true"] span { color: inherit; font-weight: 400; }
-.hint { margin-left: 10px; }
-@media (max-width: 720px) { .tabs { padding: 10px 14px; gap: 2px; } .tabs button { padding: 5px 8px; } .hint { display: none; } }
+.tabs { display: flex; align-items: center; gap: 0.5rem 1.25rem; padding: 1rem var(--ef-pad) 0; }
+.list { display: flex; gap: 0.5rem; }
+.ef-chip { padding-block: 0.35rem; font-size: 0.9rem; font-weight: 700; }
+.n { font-weight: 500; }
+.hint { min-width: 0; color: var(--ef-ink-2); font-size: 0.85rem; }
+@media (max-width: 719px) {
+  .tabs { padding-top: 0.8rem; }
+  .list { flex: 1; gap: 0.35rem; }
+  /* 放不下时，张数换到名字下面 */
+  .ef-chip { flex: 1 1 auto; flex-wrap: wrap; justify-content: center; align-content: center; min-width: min-content; min-height: 2.5rem; padding: 0.2rem calc(0.25rem + var(--ef-cut)) 0.2rem 0.45rem; font-size: 0.8rem; line-height: 1.3; }
+  .hint { display: none; }
+}
+@media (max-width: 379px) { .list { gap: 0.25rem; } .ef-chip { padding-inline: 0.35rem calc(0.1rem + var(--ef-cut)); } }
 </style>

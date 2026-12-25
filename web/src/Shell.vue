@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, watch } from 'vue'
+import Notices from './parts/Notices.vue'
 import Albums from './views/Albums.vue'
 import Gate from './views/Gate.vue'
-import UndoBar from './parts/UndoBar.vue'
 import Review from './views/Review.vue'
 import { num, page, phaseText, refreshState, refreshSummary, refreshTasks, store, usePoll, type Page } from './store'
 
@@ -17,10 +17,12 @@ const pollReview = usePoll(async () => { if (ready.value) await Promise.all([ref
 watch(() => store.tasks?.error, (e) => { if (e) void refreshState() })
 watch(ready, (on) => { if (on) void pollReview() })
 
-const nav: { id: Page; name: string }[] = [
-  { id: 'review', name: '审核' }, { id: 'duplicates', name: '查重' }, { id: 'albums', name: '相册' }, { id: 'tasks', name: '任务' }, { id: 'settings', name: '设置' },
+const nav: { id: Page; name: string; en: string }[] = [
+  { id: 'review', name: '审核', en: 'Review' }, { id: 'duplicates', name: '查重', en: 'Duplicates' }, { id: 'albums', name: '相册', en: 'Albums' },
+  { id: 'tasks', name: '任务', en: 'Tasks' }, { id: 'settings', name: '设置', en: 'Settings' },
 ]
 const waiting = computed(() => (store.summary ? store.summary.high + store.summary.maybe : 0))
+const count = computed(() => (waiting.value > 999 ? '999+' : waiting.value))
 const progress = computed(() => {
   const t = store.tasks
   if (!t) return ''
@@ -32,23 +34,23 @@ const progress = computed(() => {
 </script>
 
 <template>
-  <div v-if="store.offline" class="banner" role="alert">连不上服务，正在重试。</div>
-  <template v-if="ready">
-    <header class="top">
-      <strong class="brand">相册角色归类</strong>
-      <nav aria-label="主导航">
+  <div class="top">
+    <div class="ef-tri ef-in-sweep" aria-hidden="true"><i /><i /><i /></div>
+    <header v-if="ready" class="ef-cmdbar">
+      <strong class="brand"><span class="seal" aria-hidden="true">归</span>相册角色归类</strong>
+      <nav aria-label="主导航" class="desk">
         <a v-for="n in nav" :key="n.id" :href="`#/${n.id}`" :aria-current="page === n.id ? 'page' : undefined">
-          {{ n.name }}<span v-if="n.id === 'review' && waiting" class="count num">{{ waiting > 999 ? '999+' : waiting }}</span>
+          {{ n.name }}<small aria-hidden="true">{{ n.en }}</small>
+          <span v-if="n.id === 'review' && waiting" class="count">{{ count }}</span>
         </a>
       </nav>
-      <a href="#/tasks" class="phase muted small num cut">{{ progress }}</a>
+      <a href="#/tasks" class="util num">{{ progress }}</a>
     </header>
-    <div v-if="store.state?.nas?.state === 'expired'" class="banner" role="alert">
-      飞牛的登录已失效，识别和写入已暂停。<a href="#/settings">重新登录</a>
-    </div>
-    <div v-if="store.tasks?.writes_stopped" class="banner" role="alert">
-      写入飞牛连续失败，已停止写入。<a href="#/tasks">查看原因</a>
-    </div>
+  </div>
+  <p v-if="store.offline" class="ef-notice strip" data-flag="断线" role="alert">连不上服务，正在重试。</p>
+  <template v-if="ready">
+    <p v-if="store.state?.nas?.state === 'expired'" class="ef-notice strip" role="alert"><span>飞牛的登录已失效，识别和写入已暂停。<a href="#/settings" class="link">重新登录</a></span></p>
+    <p v-if="store.tasks?.writes_stopped" class="ef-notice strip" role="alert"><span>写入飞牛连续失败，已停止写入。<a href="#/tasks" class="link">查看原因</a></span></p>
     <main>
       <Review v-if="page === 'review'" />
       <Duplicates v-else-if="page === 'duplicates'" />
@@ -56,36 +58,49 @@ const progress = computed(() => {
       <Tasks v-else-if="page === 'tasks'" />
       <Settings v-else />
     </main>
-    <UndoBar />
   </template>
-  <Gate v-else-if="store.state" />
+  <main v-else-if="store.state"><Gate /></main>
+
+  <div class="dock">
+    <div id="notices" />
+    <div id="actions" />
+    <nav v-if="ready" aria-label="主导航" class="ef-tabbar">
+      <a v-for="n in nav" :key="n.id" :href="`#/${n.id}`" :aria-current="page === n.id ? 'page' : undefined">
+        <small aria-hidden="true">{{ n.en }}</small>{{ n.name }}
+        <span v-if="n.id === 'review' && waiting" class="count">{{ count }}</span>
+      </a>
+    </nav>
+  </div>
+  <Notices />
 </template>
 
 <style scoped>
-.top {
-  position: sticky; top: 0; z-index: 20; height: var(--bar); padding: 0 20px;
-  display: flex; align-items: center; gap: 28px; background: var(--panel); border-bottom: 1px solid var(--line);
+.top { position: sticky; top: 0; z-index: 9; }
+.ef-cmdbar { flex-wrap: nowrap; }
+.brand { font-stretch: normal; letter-spacing: 0.04em; white-space: nowrap; }
+nav { flex-wrap: nowrap; }
+nav a { white-space: nowrap; }
+.ef-cmdbar a[aria-current] .count { background: #161616; color: #ededed; outline: 0; }
+.util { min-width: 0; overflow: hidden; text-align: right; }
+.util:hover { color: #ffffff; text-decoration: underline; text-underline-offset: 0.3em; }
+.strip { padding-inline: var(--ef-pad); border-width: 0 0 1px; }
+.strip a { white-space: nowrap; }
+.ef-tabbar { display: none; }
+@media (max-width: 1020px) {
+  .ef-cmdbar { gap: 0.9rem; }
+  .ef-cmdbar nav a { padding-inline: 0.55rem 0.75rem; }
+  .ef-cmdbar nav a small { letter-spacing: 0.02em; }
 }
-.brand { font-size: 15px; white-space: nowrap; }
-nav { display: flex; gap: 4px; height: 100%; }
-nav a {
-  display: flex; align-items: center; gap: 6px; padding: 0 12px; color: var(--muted); text-decoration: none;
-  border-bottom: 2px solid transparent; border-top: 2px solid transparent; white-space: nowrap;
+@media (max-width: 860px) { .ef-cmdbar .brand { font-size: 0; gap: 0; } .ef-cmdbar .seal { font-size: 1.3rem; } }
+@media (max-width: 719px) {
+  .top { position: static; }
+  .ef-cmdbar { justify-content: space-between; gap: 0.75rem; }
+  .ef-cmdbar .brand { gap: 0.5rem; font-size: 0.95rem; }
+  .ef-cmdbar .seal { width: 2rem; height: 2rem; font-size: 1.1rem; }
+  .ef-tabbar { position: static; display: grid; }
+  .ef-tabbar a { display: flex; flex-wrap: wrap; align-content: center; align-items: baseline; justify-content: center; }
+  .ef-tabbar small { flex: 0 0 100%; font-size: 0.53rem; letter-spacing: 0.04em; text-align: center; }
+  .ef-tabbar .count { margin-left: 0.25em; font-size: 0.72rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 }
-nav a:hover { color: var(--text); }
-nav a[aria-current] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
-.count { font-size: 12px; line-height: 18px; padding: 0 7px; border-radius: 9px; background: var(--accent-soft); color: var(--accent); }
-.phase { margin-left: auto; text-decoration: none; }
-.banner { background: var(--warn-bg); color: var(--warn-text); padding: 9px 20px; text-align: center; }
-.banner a { color: inherit; font-weight: 600; }
-@media (max-width: 720px) {
-  .top { padding: 0 14px; gap: 12px; }
-  nav {
-    position: fixed; z-index: 30; inset: auto 0 0; height: calc(var(--bar) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
-    background: var(--panel); border-top: 1px solid var(--line);
-  }
-  nav a { flex: 1; justify-content: center; padding: 0; }
-  nav a[aria-current] { border-bottom-color: transparent; border-top-color: var(--accent); }
-  main { padding-bottom: calc(var(--bar) + env(safe-area-inset-bottom)); }
-}
+@media (max-width: 379px) { .ef-tabbar { gap: 3px; padding-inline: 5px; } }
 </style>

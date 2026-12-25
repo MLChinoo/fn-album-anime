@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { NButton, NPopconfirm, NProgress, NTabPane, NTabs } from 'naive-ui'
 import { computed, ref } from 'vue'
 import { api, type Event, type Write } from '../api'
+import ActionBar from '../parts/ActionBar.vue'
+import Closing from '../parts/Closing.vue'
+import Confirm from '../parts/Confirm.vue'
 import Thumb from '../parts/Thumb.vue'
 import { eta, num, phaseText, range, refreshTasks, store, time, usePoll, useRun } from '../store'
 
@@ -21,77 +23,109 @@ const left = computed(() => (t.value?.phase === 'scanning' ? eta(t.value.pending
 const done = computed(() => (t.value ? t.value.unsorted - t.value.pending : 0))
 const percent = computed(() => (t.value?.unsorted ? Math.floor((done.value / t.value.unsorted) * 100) : 0))
 const states = { queued: '等待写入', writing: '正在写入', done: '已加入', failed: '失败' }
+const showing = ref<'writes' | 'events'>('writes')
+const resuming = ref(false)
+const resume = async () => { await act('/writes/resume', {}, '已恢复写入'); resuming.value = false }
 </script>
 
 <template>
-  <div class="wide stack">
-    <section v-if="t" class="panel box">
-      <div class="row">
-        <h1 class="grow">{{ phaseText(t) }}</h1>
-        <NButton :loading="busy" @click="act('/tasks/pause', { paused: !t.paused })">{{ t.paused ? '继续识别' : '暂停识别' }}</NButton>
-        <NButton type="primary" :disabled="t.paused || t.phase === 'syncing'" @click="act('/tasks/scan', {}, '马上开始同步图库')">立即扫描</NButton>
+  <section class="wide">
+    <template v-if="t">
+      <div class="ef-head">
+        <h1>{{ phaseText(t) }}<small>Tasks</small></h1>
+        <p v-if="t.last_sync">上次同步：{{ time(t.last_sync) }}</p>
       </div>
-      <NProgress type="line" :percentage="percent" color="var(--accent)" :height="8" :processing="t.phase === 'scanning'" />
-      <p class="muted num">
-        <template v-if="t.since || t.until">{{ range(t.since, t.until) }}的</template>未归类照片 {{ num(t.unsorted) }} 张，已识别 {{ num(done) }} 张<template v-if="left">，还需{{ left }}</template>。<template v-if="t.references_pending">参考库还差 {{ num(t.references_pending) }} 张。</template>
-        <template v-if="t.last_sync">上次同步：{{ time(t.last_sync) }}。</template>
-      </p>
-      <p v-if="t.error && store.state?.nas?.state === 'ok'" class="bad">{{ t.error }}（会自动重试）</p>
-      <div v-if="t.failed" class="row"><span>有 {{ num(t.failed) }} 张照片识别失败，已放到“未识别”。</span><NButton size="small" @click="act('/tasks/retry', {}, '已重新加入识别')">重试</NButton></div>
-    </section>
-
-    <section v-if="t?.duplicates" class="panel box">
-      <div class="row"><h2 class="grow">查重</h2><a href="#/duplicates" class="link">查看结果</a></div>
-      <p class="muted num">
-        扫描范围内有 {{ num(t.duplicates.total) }} 张照片，已比对 {{ num(t.duplicates.compared) }} 张<template v-if="t.duplicates.failed">，{{ num(t.duplicates.failed) }} 张读取失败、已跳过</template>。<template v-if="t.removing">{{ num(t.removing) }} 张等待移到回收站。</template>
-      </p>
-    </section>
-
-    <section v-if="t && (t.writes_queued || t.writes_failed || t.writes_stopped)" class="panel box">
-      <h2>写入飞牛</h2>
-      <p class="num">{{ num(t.writes_queued) }} 张等待写入<template v-if="t.writes_failed">，{{ num(t.writes_failed) }} 张失败</template>。</p>
-      <p v-if="t.writes_stopped" class="bad">连续失败，已停止写入：{{ t.writes_stopped }}</p>
-      <div v-if="t.writes_stopped || t.writes_failed">
-        <NPopconfirm @positive-click="act('/writes/resume', {}, '已恢复写入')">
-          <template #trigger><NButton size="small" type="primary">重试写入</NButton></template>
-          会把等待和失败的照片加入对应的飞牛相册，继续吗？
-        </NPopconfirm>
+      <div class="ef-figs">
+        <div><b>{{ num(t.unsorted) }}</b><span>张未归类</span></div>
+        <div><b>{{ num(done) }}</b><span>张已识别</span></div>
+        <div :class="{ 'is-alert': t.pending }"><b>{{ num(t.pending) }}</b><span>张还没识别</span></div>
       </div>
-    </section>
+      <div class="ef-progress">
+        <span class="muted"><template v-if="t.since || t.until">范围：{{ range(t.since, t.until) }}。</template><template v-if="left">还需{{ left }}。</template><template v-if="t.references_pending">参考库还差 {{ num(t.references_pending) }} 张。</template></span>
+        <span class="ef-field">{{ percent }}%</span><i :style="{ '--p': percent / 100 }" />
+      </div>
+      <p v-if="t.error && store.state?.nas?.state === 'ok'" class="ef-notice" data-flag="出错"><span>{{ t.error }}（会自动重试）</span></p>
+      <p v-if="t.failed" class="ef-notice"><span>有 {{ num(t.failed) }} 张照片识别失败，已放到“未识别”。</span><button type="button" class="ef-btn small" :disabled="busy" @click="act('/tasks/retry', {}, '已重新加入识别')">重试</button></p>
 
-    <section class="panel box">
-      <NTabs type="line" animated>
-        <NTabPane name="writes" tab="写入记录">
-          <p v-if="!writes.length" class="empty muted">还没有写入过照片</p>
-          <ul v-else>
-            <li v-for="w in writes" :key="w.id">
-              <span class="cover"><Thumb :id="w.photo_id" alt="" /></span>
-              <span class="grow">{{ w.album ?? '已删除的相册' }}<span v-if="w.error" class="bad small block">{{ w.error }}</span></span>
-              <span :class="w.state === 'failed' ? 'bad' : 'muted'">{{ states[w.state] }}</span>
-              <time class="muted small num">{{ time(w.at) }}</time>
-            </li>
+      <div class="blocks">
+        <section v-if="t.duplicates" class="ef-panel">
+          <h2>查重<a href="#/duplicates" class="link">查看结果</a></h2>
+          <ul class="ef-ledger">
+            <li><span>扫描范围内的照片</span><b class="num">{{ num(t.duplicates.total) }}</b></li>
+            <li><span>已比对</span><b class="num">{{ num(t.duplicates.compared) }}</b></li>
+            <li v-if="t.duplicates.failed"><span>读取失败，已跳过</span><b class="num">{{ num(t.duplicates.failed) }}</b></li>
+            <li v-if="t.removing"><span>等待移到回收站</span><b class="num warn">{{ num(t.removing) }}</b></li>
           </ul>
-        </NTabPane>
-        <NTabPane name="events" tab="运行日志">
-          <p v-if="!events.length" class="empty muted">还没有日志</p>
-          <ul v-else>
-            <li v-for="(e, i) in events" :key="i"><time class="muted small num">{{ time(e.at) }}</time><span class="grow message" :class="{ bad: e.level === 'error' }">{{ e.message }}</span></li>
+        </section>
+        <section v-if="t.writes_queued || t.writes_failed || t.writes_stopped" class="ef-panel">
+          <h2>写入飞牛</h2>
+          <ul class="ef-ledger">
+            <li><span>等待写入</span><b class="num">{{ num(t.writes_queued) }}</b></li>
+            <li v-if="t.writes_failed"><span>写入失败</span><b class="num warn">{{ num(t.writes_failed) }}</b></li>
           </ul>
-        </NTabPane>
-      </NTabs>
-      <NButton v-if="limit < 500 && Math.max(writes.length, events.length) >= limit" class="more" @click="limit = 500; poll()">显示更多</NButton>
-    </section>
-  </div>
+          <p v-if="t.writes_stopped" class="ef-notice" data-flag="停止"><span>连续失败，已停止写入：{{ t.writes_stopped }}</span></p>
+          <button v-if="t.writes_stopped || t.writes_failed" type="button" class="ef-btn" @click="resuming = true">重试写入…</button>
+        </section>
+      </div>
+    </template>
+
+    <div class="choices" role="radiogroup" aria-label="记录">
+      <label><input v-model="showing" type="radio" name="showing" value="writes" />写入记录</label>
+      <label><input v-model="showing" type="radio" name="showing" value="events" />运行日志</label>
+    </div>
+    <template v-if="showing === 'writes'">
+      <p v-if="!writes.length" class="muted none">还没有写入过照片。</p>
+      <ul v-else class="log">
+        <li v-for="w in writes" :key="w.id">
+          <span class="cover"><Thumb :id="w.photo_id" alt="" /></span>
+          <span class="what"><b>{{ w.album ?? '已删除的相册' }}</b><small v-if="w.error">{{ w.error }}</small></span>
+          <span class="ef-state" :class="{ 'is-alert': w.state === 'failed', 'is-draft': w.state === 'queued' }">{{ states[w.state] }}</span>
+          <time class="ef-field">{{ time(w.at) }}</time>
+        </li>
+      </ul>
+    </template>
+    <template v-else>
+      <p v-if="!events.length" class="muted none">还没有日志。</p>
+      <ul v-else class="log events">
+        <li v-for="(e, i) in events" :key="i"><time class="ef-field">{{ time(e.at) }}</time><span class="what"><span v-if="e.level === 'error'" class="ef-state is-alert">出错</span>{{ e.message }}</span></li>
+      </ul>
+    </template>
+    <button v-if="limit < 500 && Math.max(writes.length, events.length) >= limit" type="button" class="ef-btn more" @click="limit = 500; poll()">显示更多</button>
+
+    <ActionBar v-if="t">
+      <button type="button" class="ef-btn" :disabled="busy" @click="act('/tasks/pause', { paused: !t.paused })">{{ t.paused ? '继续识别' : '暂停识别' }}</button>
+      <button type="button" class="ef-btn go" :disabled="t.paused || t.phase === 'syncing'" :aria-busy="busy || undefined" @click="act('/tasks/scan', {}, '马上开始同步图库')">立即扫描</button>
+    </ActionBar>
+    <Closing><Confirm v-if="resuming" title="重试写入？" action="继续写入" :busy="busy" @close="resuming = false" @confirm="resume">
+      <p>会把等待和失败的照片加入对应的飞牛相册。</p>
+    </Confirm></Closing>
+  </section>
 </template>
 
 <style scoped>
-.link { color: var(--accent); }
-.box { padding: 18px 20px; display: grid; gap: 12px; }
-li { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-li:last-child { border-bottom: 0; }
-.cover { width: 36px; height: 44px; flex: none; border-radius: 5px; overflow: hidden; background: var(--hole); font-size: 0; }
-.block { display: block; }
-.message { overflow-wrap: anywhere; }
+.ef-figs { max-width: 46rem; }
+.ef-progress { margin-top: 1.4rem; }
+.ef-notice { margin-top: 1rem; align-items: center; }
+.ef-notice span { min-width: 0; overflow-wrap: anywhere; }
+.blocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: 1.1rem; margin-top: 1.75rem; }
+.ef-panel > .ef-btn { margin-top: 1rem; }
+.ef-ledger > li:last-child { border-bottom: 0; }
+.choices { margin: 2rem 0 0.8rem; }
+.log { border-top: 1px solid var(--ef-ink); }
+.log li { display: flex; align-items: center; gap: 1rem; padding: 0.5rem 0; border-bottom: 1px solid var(--ef-rule); }
+.cover { flex: none; width: 2.6rem; height: 3.2rem; overflow: hidden; background: var(--ef-chip); font-size: 0; }
+.cover :deep(.failed) { font-size: 0; }
+.what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.what small { display: block; color: var(--ef-ink-2); }
+.what .ef-state { margin-right: 0.6em; }
 time { white-space: nowrap; }
-.more { justify-self: center; }
+.events li { align-items: baseline; }
+.none { padding: 1rem 0; }
+.more { margin: 1.2rem auto 0; display: flex; }
+@media (max-width: 719px) {
+  .ef-figs b { font-size: 1.7rem; }
+  .log li { gap: 0.7rem; }
+  .events li { display: block; }
+  .events time { margin-right: 0.8em; }
+}
 </style>
