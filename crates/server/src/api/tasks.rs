@@ -38,9 +38,6 @@ async fn tasks(State(app): Shared) -> Reply {
             // 到时间后最多过一分钟才开始
             "next_scan": last_scan.map(|t| s.next_scan(t).max(db::now())),
             "photos": photos,
-            // 更新时还开着的 0.3.2 网页要用，它会在 15 秒内自己换成新网页。下个版本可以删掉
-            "unsorted": photos.recognised + photos.pending,
-            "pending": photos.pending,
             "since": s.since,
             "until": s.until,
             "references_pending": suggest::reference_work(c, &s)?.len(),
@@ -58,6 +55,8 @@ async fn tasks(State(app): Shared) -> Reply {
     out["phase"] = status.phase.into();
     out["error"] = status.error.into();
     out["seconds_per_photo"] = status.seconds_per_photo.into();
+    out["looked_at"] = Some(status.looked_at).filter(|t| *t > 0).into();
+    out["revision"] = status.revision.into();
     Ok(Json(out))
 }
 

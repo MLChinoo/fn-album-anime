@@ -13,13 +13,16 @@ use crate::db;
 use crate::duplicates::{self, Finder};
 use crate::settings::Settings;
 use crate::suggest::{self, References};
+use crate::sync::Watcher;
 use crate::worker::{Analyzer, Reply, WorkerError};
-use crate::{memory, sync, writer};
+use crate::{memory, writer};
 
 const MAX_ATTEMPTS: u32 = 3;
 /// 连续这么多张都处理不了，多半不是图片的问题
 const BAD_STREAK: u32 = 10;
 const IDLE: Duration = Duration::from_secs(60);
+/// 每隔多久问一次飞牛有没有变化
+pub const LOOK: Duration = Duration::from_secs(120);
 /// 最后一次写入后多久，用新确认的照片更新参考库
 const LEARN_AFTER: i64 = 600;
 
@@ -29,6 +32,11 @@ pub struct Scanner {
     refs: Option<Arc<References>>,
     finder: Finder,
     bad_streak: u32,
+    pub watcher: Watcher,
+    /// 上次扫描是什么时候，包括只问飞牛有没有变化。没有连接时为 None
+    pub looked: Option<Instant>,
+    /// 询问失败的原因。不影响识别已经扫描到的照片，两分钟后再问
+    pub trouble: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -37,34 +45,38 @@ pub enum Next {
     Idle,
 }
 
+/// 连不上飞牛，或需要重新登录
+fn outage(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<fnos::Error>().is_some_and(|e| e.is_outage())
+}
+
 impl Scanner {
     pub fn new(app: Arc<App>, analyzer: Box<dyn Analyzer>) -> Self {
-        Self { app, analyzer, refs: None, finder: Finder::default(), bad_streak: 0 }
+        Self { app, analyzer, refs: None, finder: Finder::default(), bad_streak: 0, watcher: Watcher::default(), looked: None, trouble: None }
     }
 
     pub async fn run(mut self) {
         let (mut idle_since, mut backoff) = (None, Duration::from_secs(30));
         loop {
-            let wait = match self.step().await {
-                Ok(Next::Again) => {
-                    (idle_since, backoff) = (None, Duration::from_secs(30));
-                    self.app.status.lock().unwrap().error = None;
-                    continue;
-                }
-                Ok(Next::Idle) => {
-                    self.app.status.lock().unwrap().error = None;
-                    IDLE
+            let (wait, error) = match self.step().await {
+                Ok(next) => {
+                    backoff = Duration::from_secs(30);
+                    let until_look = self.looked.map_or(IDLE, |t| LOOK.saturating_sub(t.elapsed()));
+                    ((next == Next::Idle).then_some(IDLE.min(until_look)), self.trouble.clone())
                 }
                 Err(e) => {
-                    let e = format!("{e:#}");
-                    let repeated = self.app.status.lock().unwrap().error.replace(e.clone()).as_ref() == Some(&e);
-                    if !repeated {
-                        self.app.event("error", e).await;
-                    }
                     let wait = backoff;
-                    backoff = (backoff * 2).min(Duration::from_secs(600));
-                    wait
+                    backoff = (backoff * 2).min(if outage(&e) { LOOK } else { Duration::from_secs(600) });
+                    (Some(wait), Some(format!("{e:#}")))
                 }
+            };
+            let old = std::mem::replace(&mut self.app.status.lock().unwrap().error, error.clone());
+            if let Some(e) = error && old.as_ref() != Some(&e) {
+                self.app.event("error", e).await; // 同样的错误只记一次
+            }
+            let Some(wait) = wait else {
+                idle_since = None;
+                continue;
             };
             if idle_since.get_or_insert_with(Instant::now).elapsed() + Duration::from_secs(1) >= IDLE {
                 self.release().await;
@@ -89,6 +101,7 @@ impl Scanner {
     pub async fn step(&mut self) -> Result<Next> {
         let app = self.app.clone();
         let Some(nas) = app.nas.photos() else {
+            self.looked = None;
             app.phase("disconnected");
             return Ok(Next::Idle);
         };
@@ -99,10 +112,15 @@ impl Scanner {
             c.query_row("SELECT count(*) FROM albums WHERE enabled=1 AND gone=0", [], |r| r.get::<_, i64>(0))?,
         ))).await?;
 
-        if app.sync_now.load(Relaxed) || db::now() >= s.next_scan(last_sync) {
-            self.sync(&nas).await?;
-            self.finder.release(); // 照片可能已经变化
-            app.sync_now.store(false, Relaxed);
+        if !self.watcher.knows(&nas) || db::now() >= s.next_scan(last_sync) {
+            self.scan(&nas).await?;
+            return Ok(Next::Again);
+        }
+        let hurry = app.look_now.load(Relaxed);
+        if hurry {
+            app.phase("scanning");
+        }
+        if (hurry || self.looked.is_none_or(|t| t.elapsed() >= LOOK)) && self.look(&nas).await? {
             return Ok(Next::Again);
         }
         let blocked = if s.paused {
@@ -114,41 +132,16 @@ impl Scanner {
         } else {
             ""
         };
+        if blocked.is_empty() && self.recognise(&nas, &s).await? {
+            return Ok(Next::Again);
+        }
+        if app.sync_now.load(Relaxed) {
+            self.scan(&nas).await?;
+            return Ok(Next::Again);
+        }
         if !blocked.is_empty() {
             app.phase(blocked);
             return Ok(Next::Idle);
-        }
-
-        let settings = s.clone();
-        if let Some(&photo) = app.db.call(move |c| suggest::reference_work(c, &settings)).await?.first() {
-            app.phase("references");
-            self.analyze(&nas, photo, &s).await?;
-            app.refs_dirty.store(true, Relaxed);
-            return Ok(Next::Again);
-        }
-        let learned = app.learned_at.load(Relaxed);
-        if learned != 0 && db::now() - learned >= LEARN_AFTER {
-            app.learned_at.store(0, Relaxed);
-            app.refs_dirty.store(true, Relaxed);
-        }
-        if app.refs_dirty.swap(false, Relaxed) {
-            self.refs = None;
-            if let Err(e) = self.references(&s).await {
-                app.refs_dirty.store(true, Relaxed);
-                return Err(e);
-            }
-        }
-        let settings = s.clone();
-        if let Some(photo) = app.db.call(move |c| suggest::next_unsorted(c, &settings)).await? {
-            app.phase("recognising");
-            let start = Instant::now();
-            if self.analyze(&nas, photo, &s).await? {
-                app.timed(start.elapsed());
-                let refs = self.references(&s).await?;
-                suggest::rank_photos(&app.db, refs, vec![photo]).await?;
-                app.db.tx(move |c| suggest::derive(c, photo, &Settings::load(c)?)).await?;
-            }
-            return Ok(Next::Again);
         }
         if s.find_duplicates {
             self.analyzer.release(); // 查重不用模型，先把内存还回去
@@ -164,18 +157,76 @@ impl Scanner {
         Ok(Next::Idle)
     }
 
-    async fn sync(&mut self, nas: &Photos) -> Result<()> {
-        let app = &self.app;
-        app.phase("scanning");
-        let _busy = app.nas_busy.lock().await;
-        let snapshot = app.nas.check(sync::fetch(nas).await)?;
-        let changes = sync::store(&app.db, snapshot).await?;
-        app.db.tx(|c| suggest::derive_all(c, &Settings::load(c)?)).await?;
-        app.refs_dirty.store(true, Relaxed);
-        if changes != Default::default() {
-            app.event("info", format!("扫描完成：新增 {} 张，移除 {} 张", changes.added, changes.removed)).await;
-        }
+    /// 完整扫描
+    async fn scan(&mut self, nas: &Photos) -> Result<()> {
+        self.watcher.scan(&self.app, nas, true).await?;
+        self.app.sync_now.store(false, Relaxed);
+        self.trouble = None;
+        self.looked();
+        self.finder.release(); // 照片可能已经变化
         Ok(())
+    }
+
+    /// 问飞牛有没有变化，只读有变化的部分。返回是否有变化
+    async fn look(&mut self, nas: &Photos) -> Result<bool> {
+        let changed = match self.watcher.scan(&self.app, nas, false).await {
+            Err(e) if outage(&e) || !e.is::<fnos::Error>() => return Err(e), // 连不上飞牛时，别的事也做不了
+            Err(e) => {
+                self.trouble = Some(format!("没能查看飞牛有没有新照片，稍后再试：{e:#}"));
+                false
+            }
+            Ok(changed) => {
+                self.trouble = None;
+                changed
+            }
+        };
+        self.looked();
+        if changed {
+            self.finder.release();
+        }
+        Ok(changed)
+    }
+
+    fn looked(&mut self) {
+        self.looked = Some(Instant::now());
+        self.app.look_now.store(false, Relaxed);
+    }
+
+    /// 识别一张照片，先识别作参考的。返回 false 表示都识别过了
+    async fn recognise(&mut self, nas: &Photos, s: &Settings) -> Result<bool> {
+        let app = self.app.clone();
+        let settings = s.clone();
+        if let Some(&photo) = app.db.call(move |c| suggest::reference_work(c, &settings)).await?.first() {
+            app.phase("references");
+            self.analyze(nas, photo, s).await?;
+            app.refs_dirty.store(true, Relaxed);
+            return Ok(true);
+        }
+        let learned = app.learned_at.load(Relaxed);
+        if learned != 0 && db::now() - learned >= LEARN_AFTER {
+            app.learned_at.store(0, Relaxed);
+            app.refs_dirty.store(true, Relaxed);
+        }
+        if app.refs_dirty.swap(false, Relaxed) {
+            self.refs = None;
+            if let Err(e) = self.references(s).await {
+                app.refs_dirty.store(true, Relaxed);
+                return Err(e);
+            }
+        }
+        let settings = s.clone();
+        if let Some(photo) = app.db.call(move |c| suggest::next_unsorted(c, &settings)).await? {
+            app.phase("recognising");
+            let start = Instant::now();
+            if self.analyze(nas, photo, s).await? {
+                app.timed(start.elapsed());
+                let refs = self.references(s).await?;
+                suggest::rank_photos(&app.db, refs, vec![photo]).await?;
+                app.db.tx(move |c| suggest::derive(c, photo, &Settings::load(c)?)).await?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// 载入参考库；内容与上次排序时不同则全部重排。

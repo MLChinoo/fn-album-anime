@@ -294,8 +294,11 @@ async fn deletion_survives_restart_and_lost_replies() {
     // 已经删除成功，但程序在记录前退出
     w.sql("UPDATE removals SET state='working'").await;
     { let mut n = w.nas.lock().unwrap(); let x = n.photos.remove(&1).unwrap(); n.bin.insert(1, x); }
-    let app = World::open(w.dir.path(), None).await;
-    while engine::write_or_remove(&app).await.unwrap().is_zero() {}
+    w.restart().await;
+    w.work().await;
+    assert_eq!(w.text("SELECT state AS x FROM removals").await, "working", "等启动后的扫描");
+    w.scan().await;
+    w.work().await;
     assert!(w.log().is_empty(), "不重复删除");
     assert_eq!(w.text("SELECT state||p.gone AS x FROM removals JOIN photos p ON p.id=photo_id").await, "done1");
 }

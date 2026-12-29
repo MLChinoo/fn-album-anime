@@ -127,8 +127,7 @@ async fn resumes_after_restart_without_repeating() {
     for _ in 0..21 { // 19 张参考图 + 2 张待识别
         w.scanner.step().await.unwrap();
     }
-    w.app = World::open(w.dir.path(), None).await;
-    w.scanner = Scanner::new(w.app.clone(), Box::new(w.analyzed.clone()));
+    w.restart().await;
     w.scan().await;
     assert_eq!(w.tiers().await, "1=high 2=high 3=high 4=high");
     assert_eq!(w.analyzed.0.lock().unwrap().len(), 23);

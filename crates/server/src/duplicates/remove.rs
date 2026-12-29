@@ -12,12 +12,12 @@ use crate::app::App;
 use crate::{db, review};
 
 const REMOVE_BATCH: usize = 50;
-/// 相册信息超过这个时间就先同步，免得漏掉用户刚在飞牛里做的归类
-const FRESH: i64 = 600;
+/// 超过这么久没有扫描，就先扫描，免得漏掉用户刚在飞牛里做的归类
+const FRESH: i64 = 300;
 
 enum Plan {
     Nothing,
-    /// 需要先同步
+    /// 需要先扫描
     Stale,
     Ready {
         photos: Vec<i64>,
@@ -27,7 +27,7 @@ enum Plan {
     },
 }
 
-fn plan(c: &Connection, delay: i64) -> Result<Plan> {
+fn plan(c: &Connection, delay: i64, looked_at: i64) -> Result<Plan> {
     let now = db::now();
     let due: Vec<(i64, String, bool, i64, i64, u32, String, bool)> = c.prepare_cached(&format!("SELECT r.photo_id, r.keep, r.inherit, r.batch, r.created_at, r.attempts, p.name, r.state='working' OR r.error IS NOT NULL
         FROM removals r JOIN photos p ON p.id=r.photo_id WHERE r.state IN ('queued','working') AND r.created_at<=? ORDER BY r.attempts, r.created_at, r.photo_id LIMIT {}", REMOVE_BATCH * 20))?
@@ -35,7 +35,7 @@ fn plan(c: &Connection, delay: i64) -> Result<Plan> {
     if due.is_empty() {
         return Ok(Plan::Nothing);
     }
-    if now - db::get(c, "last_sync")?.unwrap_or(0i64) > FRESH {
+    if now - looked_at > FRESH {
         return Ok(Plan::Stale);
     }
     let end = |photo: i64, state: &str, why: Option<&str>| c.execute("UPDATE removals SET state=?, error=?, updated_at=? WHERE photo_id=?", params![state, why, now, photo]);
@@ -76,10 +76,11 @@ fn plan(c: &Connection, delay: i64) -> Result<Plan> {
 pub async fn remove_step(app: &App, delay: i64) -> Result<Option<Duration>> {
     let Some(nas) = app.nas.photos() else { return Ok(None) };
     let _busy = app.nas_busy.lock().await;
-    let (photos, tried, canceled) = match app.db.tx(move |c| plan(c, delay)).await? {
+    let looked_at = app.status.lock().unwrap().looked_at;
+    let (photos, tried, canceled) = match app.db.tx(move |c| plan(c, delay, looked_at)).await? {
         Plan::Nothing => return Ok(None),
         Plan::Stale => {
-            app.sync_soon();
+            app.look_soon();
             return Ok(None);
         }
         Plan::Ready { photos, tried, canceled } => (photos, tried, canceled),

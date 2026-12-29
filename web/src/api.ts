@@ -33,7 +33,9 @@ export type Place = 'sorted' | 'writing' | 'ignored' | 'review' | 'new'
 /** 日期范围内的照片。total 不含按设置跳过的 skipped；recognised 和 pending 只算需要识别的，用户自己归类的不需要 */
 export interface Progress extends Record<Place, number> { total: number; skipped: number; recognised: number; pending: number }
 export interface Tasks {
-  phase: string; error: string | null; paused: boolean; last_scan: number | null; next_scan: number | null
+  phase: string; error: string | null; paused: boolean
+  /** looked_at：上次扫描，包括只看有没有变化的；last_scan、next_scan：完整扫描。revision 变了表示扫描到了变化 */
+  looked_at: number | null; last_scan: number | null; next_scan: number | null; revision: number
   photos: Progress; seconds_per_photo: number; references_pending: number; failed: number
   writes_queued: number; writes_failed: number; writes_stopped: string | null
   since: string | null; until: string | null

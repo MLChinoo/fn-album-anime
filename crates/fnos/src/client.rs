@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -15,7 +15,11 @@ const API: &str = "/p/api/v1";
 /// 每页读多少张照片
 const PAGE: usize = 500;
 
-#[derive(Debug, Clone, Deserialize)]
+/// 年、月、日
+pub type Date = (i32, u32, u32);
+
+/// 和上次读到的不完全相同，就说明相册有变化
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Album {
     #[serde(alias = "id")]
@@ -24,6 +28,11 @@ pub struct Album {
     pub album_name: String,
     #[serde(default)]
     pub photo_count: i64,
+    #[serde(default, deserialize_with = "number")]
+    pub video_count: i64,
+    /// 里面的照片最近一次增减的时间
+    #[serde(default, deserialize_with = "number")]
+    pub mod_time: i64,
     /// 封面图片的地址，和照片的小缩略图一样是 /p/api/v1/stream/p/t/{编号}/s/{uuid}。没有封面时为空
     #[serde(default, deserialize_with = "text")]
     pub poster_url: String,
@@ -56,8 +65,35 @@ pub struct Photo {
     /// 非 0 表示动态照片，删除时会连同动态部分一起删掉
     #[serde(default, deserialize_with = "number")]
     pub is_live: i64,
+    #[serde(default, rename = "thumbnailStatus")]
+    pub thumbnail: ThumbnailStatus,
     #[serde(default)]
     additional: Additional,
+}
+
+/// 飞牛有没有生成好缩略图
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(from = "Value")]
+pub enum ThumbnailStatus {
+    /// 已生成；飞牛没说明时也当作已生成
+    #[default]
+    Ready,
+    /// 还没有生成，或者正在生成
+    Pending,
+    Failed,
+    /// 飞牛不支持这种格式
+    Unsupported,
+}
+
+impl From<Value> for ThumbnailStatus {
+    fn from(v: Value) -> Self {
+        match v.as_i64() {
+            Some(-1 | 2) => Self::Pending,
+            Some(3) => Self::Failed,
+            Some(0) => Self::Unsupported,
+            _ => Self::Ready,
+        }
+    }
 }
 
 /// 只用于显示的文字：格式不符时当作没有，不影响同步
@@ -85,9 +121,14 @@ struct Thumbnail {
 }
 
 impl Photo {
-    /// 识别用的中等尺寸缩略图（相对地址）
+    /// 识别用的中等尺寸缩略图（相对地址）。没生成好时没有
     pub fn medium_url(&self) -> Option<&str> {
-        self.additional.thumbnail.m_url.as_deref().filter(|s| !s.is_empty())
+        self.usable(&self.additional.thumbnail.m_url)
+    }
+
+    /// 没生成好时，飞牛也可能给出地址，但读不出图
+    fn usable<'a>(&self, url: &'a Option<String>) -> Option<&'a str> {
+        url.as_deref().filter(|s| !s.is_empty() && !matches!(self.thumbnail, ThumbnailStatus::Pending | ThumbnailStatus::Failed))
     }
 
     /// 由缩略图地址得到原图地址
@@ -97,7 +138,7 @@ impl Photo {
     }
 
     pub fn small_url(&self) -> Option<&str> {
-        self.additional.thumbnail.s_url.as_deref().filter(|s| !s.is_empty())
+        self.usable(&self.additional.thumbnail.s_url)
     }
 }
 
@@ -112,6 +153,10 @@ struct Id {
 #[serde(rename_all = "camelCase")]
 struct TimelineDay {
     year: i32,
+    #[serde(default)]
+    month: u32,
+    #[serde(default)]
+    day: u32,
     item_count: usize,
 }
 
@@ -172,6 +217,11 @@ impl Photos {
         Ok(())
     }
 
+    /// 是不是同一次登录。重新登录、换了 NAS 都不是
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     fn url(&self, path: &str) -> Result<Url> {
         let url = self.0.base.join(path).map_err(|e| Error::Protocol(e.to_string()))?;
         if url.origin() != self.0.base.origin() {
@@ -219,6 +269,27 @@ impl Photos {
         Ok(photos.into_iter().map(|p| p.id).collect())
     }
 
+    /// 图库里每天有多少项（含视频）。飞牛按北京时间分天，在别的时区拍的照片可能算在前后一天
+    pub async fn timeline(&self) -> Result<BTreeMap<Date, usize>> {
+        let mut out = BTreeMap::new();
+        for d in self.get::<TimelineDay>(&format!("{API}/gallery/timeline"), &[]).await? {
+            *out.entry((d.year, d.month, d.day)).or_default() += d.item_count;
+        }
+        Ok(out)
+    }
+
+    /// 图库里某一天的照片和视频，分天的方式和 [`Self::timeline`] 一样
+    pub async fn day(&self, day: Date) -> Result<Vec<Photo>> {
+        self.between(day, day, |p: &Photo| p.id).await
+    }
+
+    async fn between<T: DeserializeOwned>(&self, first: Date, last: Date, id: fn(&T) -> i64) -> Result<Vec<T>> {
+        let text = |(y, m, d): Date, time: &str| format!("{y:04}:{m:02}:{d:02} {time}");
+        self.pages(&format!("{API}/gallery/getList"), &[
+            ("start_time", text(first, "00:00:00")), ("end_time", text(last, "23:59:59")), ("mode", "index".into()),
+        ], id).await
+    }
+
     /// 整个图库（含视频）
     pub async fn gallery(&self) -> Result<Vec<Photo>> {
         self.everything(|p: &Photo| p.id).await
@@ -231,14 +302,10 @@ impl Photos {
 
     /// 数量与时间线不符时报错，避免把读漏的照片误当成已删除。
     async fn everything<T: DeserializeOwned>(&self, id: fn(&T) -> i64) -> Result<Vec<T>> {
-        let days: Vec<TimelineDay> = self.get(&format!("{API}/gallery/timeline"), &[]).await?;
-        let total: usize = days.iter().map(|d| d.item_count).sum();
-        let (Some(first), Some(last)) = (days.iter().map(|d| d.year).min(), days.iter().map(|d| d.year).max()) else {
-            return Ok(vec![]);
-        };
-        let photos = self.pages(&format!("{API}/gallery/getList"), &[
-            ("start_time", format!("{first}:01:01 00:00:00")), ("end_time", format!("{last}:12:31 23:59:59")), ("mode", "index".into()),
-        ], id).await?;
+        let days = self.timeline().await?;
+        let total: usize = days.values().sum();
+        let (Some((first, _)), Some((last, _))) = (days.first_key_value(), days.last_key_value()) else { return Ok(vec![]) };
+        let photos = self.between((first.0, 1, 1), (last.0, 12, 31), id).await?;
         // 读取期间可能有新照片入库，允许少量出入
         if photos.len() + total / 100 + 20 < total {
             return Err(Error::Protocol(format!("图库应有 {total} 项，只读到 {} 项", photos.len())));

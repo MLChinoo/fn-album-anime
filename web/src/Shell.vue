@@ -20,8 +20,8 @@ const pollReview = usePoll(async () => { if (ready.value) await Promise.all([ref
 // 出错可能是因为飞牛登录失效，立即更新连接状态
 watch(() => store.tasks?.error, (e) => { if (e) void refreshState() })
 watch([ready, page], () => void pollReview())
-// 扫描后封面、名字和张数可能变了
-watch(() => store.tasks?.last_scan, (_, before) => { if (before) refreshAlbums().catch(() => {}) })
+// 扫描到了变化，封面、名字和张数可能不同了
+watch(() => store.tasks?.revision, (_, before) => { if (before !== undefined) refreshAlbums().catch(() => {}) })
 
 const nav: { id: Page; name: string; en: string }[] = [
   { id: 'review', name: '审核', en: 'Review' }, { id: 'duplicates', name: '查重', en: 'Duplicates' }, { id: 'albums', name: '相册', en: 'Albums' },

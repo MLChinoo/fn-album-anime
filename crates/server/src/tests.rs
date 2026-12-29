@@ -31,6 +31,7 @@ mod scale;
 mod scan;
 mod service;
 mod upgrade;
+mod watch;
 mod writing;
 
 struct World {
@@ -67,7 +68,7 @@ impl World {
         app.nas.connect(session(endpoint, "T")).unwrap();
         let analyzed = FakeAnalyzer::default();
         let mut w = Self { scanner: Scanner::new(app.clone(), Box::new(analyzed.clone())), dir, app, nas, analyzed };
-        assert_eq!(w.scanner.step().await.unwrap(), Next::Again); // 首次同步
+        assert_eq!(w.scanner.step().await.unwrap(), Next::Again); // 首次扫描
         w.sql("UPDATE albums SET enabled=1 WHERE id<>9").await;
         w
     }
@@ -78,13 +79,28 @@ impl World {
         Arc::new(app)
     }
 
+    /// 重新启动程序
+    async fn restart(&mut self) {
+        self.app = Self::open(self.dir.path(), None).await;
+        self.scanner = Scanner::new(self.app.clone(), Box::new(self.analyzed.clone()));
+    }
+
     async fn scan(&mut self) {
         while self.scanner.step().await.unwrap() == Next::Again {}
     }
 
+    /// 完整扫描，再识别
     async fn sync(&mut self) {
-        self.app.sync_now.store(true, Relaxed);
+        self.scanner.watcher = Default::default();
         self.scan().await;
+    }
+
+    /// 两分钟到了：问飞牛有没有变化，再识别。返回发出的读取请求
+    async fn look(&mut self) -> Vec<String> {
+        self.nas.lock().unwrap().asked.clear();
+        self.app.look_soon();
+        self.scan().await;
+        std::mem::take(&mut self.nas.lock().unwrap().asked)
     }
 
     async fn sql(&self, sql: &'static str) {

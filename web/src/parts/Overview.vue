@@ -8,7 +8,7 @@ import Portrait from './Portrait.vue'
 import ScanTimes from './ScanTimes.vue'
 import Thumb from './Thumb.vue'
 
-/** 没有高把握的照片时显示：最近加入了哪些，下次什么时候扫描 */
+/** 没有高把握的照片时显示：最近加入了哪些，上次什么时候扫描 */
 const emit = defineEmits<{ go: [tab: 'maybe' | 'unknown'] }>()
 const recent = ref<Write[]>([])
 const { run } = useRun()
@@ -33,7 +33,7 @@ const title = computed(() => (left.value ? '高把握的已处理完' : idle.val
   <section class="overview">
     <Hero :title="title" en="Overview">
       <p v-if="store.tasks" class="lead">
-        {{ summary.maybe ? `还有 ${num(summary.maybe)} 张不太确定，需要逐张选择角色。` : summary.unknown ? `还有 ${num(summary.unknown)} 张没有认出来。` : idle ? '扫描到新照片会自动识别，再放到这里等你确认。' : `${phaseText(store.tasks)}。` }}
+        {{ summary.maybe ? `还有 ${num(summary.maybe)} 张不太确定，需要逐张选择角色。` : summary.unknown ? `还有 ${num(summary.unknown)} 张没有认出来。` : idle ? '每 2 分钟扫描一次新照片，识别后放到这里等你确认。' : `${phaseText(store.tasks)}。` }}
       </p>
       <div class="ef-figs">
         <div><b>{{ num(store.state!.enabled_albums!) }}</b><span>个角色</span></div>

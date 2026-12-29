@@ -144,7 +144,7 @@ onUnmounted(() => removeEventListener('scroll', scrolled))
           <label class="ef-setting"><span><b>跳过相机照片</b><small>HEIC 和相机 RAW 基本都是实拍，不需要识别。</small></span><input v-model="s.skip_camera" type="checkbox" role="switch" class="ef-switch" /></label>
           <p v-if="previewError" class="ef-notice" data-flag="出错">{{ previewError }}</p>
           <p v-else-if="preview" class="effect">范围内{{ scope(preview.photos) }}{{ preview.photos.pending ? `还有 ${num(preview.photos.pending)} 张待识别` : '没有待识别的照片' }}<template v-if="eta(preview.photos.pending, preview.seconds_per_photo)">，{{ eta(preview.photos.pending, preview.seconds_per_photo) }}</template>。</p>
-          <div class="ef-setting"><span><b>自动扫描</b></span><NumberField v-model="s.scan_hours" label="自动扫描" before="每" :min="1" :max="168" unit="小时" /></div>
+          <div class="ef-setting"><span><b>完整扫描</b><small>新照片和相册的变化每 2 分钟扫描一次。完整扫描会把整个图库重新核对一遍，防止遗漏。</small></span><NumberField v-model="s.scan_hours" label="完整扫描" before="每" :min="1" :max="168" unit="小时" /></div>
         </section>
 
         <section id="set-recognise">

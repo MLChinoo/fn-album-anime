@@ -40,7 +40,7 @@ const resume = async () => { await act('/writes/resume', {}, '已恢复写入');
     <template v-if="t">
       <div class="ef-head">
         <h1>{{ phaseText(t) }}<small>Tasks</small></h1>
-        <ScanTimes />
+        <ScanTimes next />
       </div>
       <div class="ef-figs">
         <div v-for="[id, name] in shown" :key="id" :class="{ 'is-alert': id === 'review' && t.photos.review }"><b>{{ num(t.photos[id]) }}</b><span>张{{ name }}</span></div>
